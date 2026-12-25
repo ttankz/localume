@@ -1,0 +1,63 @@
+# AI Pulse
+
+A macOS menu bar app that shows what your local AI is doing: the loaded model, speed, memory, tokens used, and what the same work would have cost online.
+
+<img src="docs/screenshot.png" width="330" alt="AI Pulse panel, shown with demo data">
+
+## What it works with
+
+| Source | What you get |
+| --- | --- |
+| oMLX | Model, status, memory and usage history |
+| Magnitude | Usage history, speed and status |
+| Hermes, T3 Code | Optional: titles of the tasks running now |
+
+You need at least one of oMLX or Magnitude. Anything not installed is skipped.
+
+Speed and the "Reading" status for oMLX come from per-model logs in `~/.omlx/logs/splash/`. Without those logs they stay blank.
+
+## Install
+
+Needs macOS 14 or later and Apple's command line tools (`xcode-select --install`). Full Xcode is not needed.
+
+```bash
+git clone <this repository> ai-pulse
+cd ai-pulse
+./build.sh install
+```
+
+The app is built on your own Mac and signed locally. It appears in the menu bar, not the Dock.
+
+## Settings (optional)
+
+Copy [config.example.json](config.example.json) to `~/Library/Application Support/AI Pulse/config.json`, keep only what you need, then quit and reopen the app.
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `models[].match` | Part of a model id | |
+| `models[].name` | Name to show | Worked out from the id |
+| `models[].price` | [OpenRouter](https://openrouter.ai/models) id, used for "Same models" cost | None |
+| `models[].uncensored` | Show the red badge | If the id says so |
+| `compareModel`, `compareName` | Model to compare cost against | Claude Opus 4.8 |
+| `currency` | ISO code such as `GBP` | Your Mac's currency |
+| `port` | oMLX port | Read from `~/.omlx/settings.json` |
+| `magnitudeMemoryGB` | Memory your Magnitude model uses | Not shown |
+
+Costs are estimates based on current list prices.
+
+## Privacy
+
+Your usage data is read locally and stays on your Mac. The app makes two kinds of outside request, once a day: public model prices from openrouter.ai and an exchange rate from frankfurter.dev. Neither includes anything about you or your usage.
+
+## Develop
+
+```bash
+./test.sh     # tests
+./build.sh    # build into ./build
+```
+
+`--demo --render shot.png` draws the panel with made-up data, for screenshots.
+
+## Licence
+
+[MIT](LICENSE)

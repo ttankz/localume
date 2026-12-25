@@ -1,0 +1,548 @@
+import SwiftUI
+import AppKit
+import ServiceManagement
+
+let priceFile = supportDir + "/prices.json"
+let config: Config = FileManager.default.contents(atPath: supportDir + "/config.json")
+    .flatMap { try? JSONDecoder().decode(Config.self, from: $0) } ?? Config()
+let rules = config.models ?? []
+let compareID = config.compareModel ?? "anthropic/claude-opus-4.8"
+let compareName = config.compareName ?? (config.compareModel == nil ? "Claude Opus 4.8" : compareID.split(separator: "/").last.map(String.init) ?? compareID)
+let currency = (config.currency ?? Locale.current.currency?.identifier ?? "USD").uppercased()
+
+// Where oMLX is listening, from its own settings file
+let engine: (url: String, key: String) = {
+    let saved = FileManager.default.contents(atPath: home + "/.omlx/settings.json").flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    let port = config.port ?? (saved?["server"] as? [String: Any])?["port"] as? Int ?? 8000
+    let key = (saved?["auth"] as? [String: Any])?["api_key"] as? String ?? ""
+    return ("http://127.0.0.1:\(port)", key.isEmpty ? "local" : key)
+}()
+
+enum Phase: String { case off = "Engine off", empty = "No model loaded", idle = "Ready", loading = "Loading model", reading = "Reading", writing = "Writing", working = "Working" }
+
+struct Snap {
+    var model = "", uncensored = false, phase = Phase.off, memory = 0.0, since: Date? = nil, waiting = 0
+    var tasks: [String] = [], speed = 0.0, lastOut = 0.0, firstToken = 0.0
+    var totals = Totals(), order: [String] = [], freeRAM = 0, rate = 1.0, money = "USD"
+    var busy: Bool { phase == .loading || phase == .reading || phase == .writing || phase == .working }
+}
+
+struct Price: Codable { var i: Double, o: Double, c: Double }
+struct Prices: Codable { var at = 0.0, rate = 1.0, currency = "USD", list: [String: Price] = [:] }
+
+func fetch(_ url: String, _ seconds: Double = 2, key: String? = nil) -> [String: Any]? {
+    guard let u = URL(string: url) else { return nil }
+    var r = URLRequest(url: u, timeoutInterval: seconds)
+    if let key { r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+    let done = DispatchSemaphore(value: 0); var out: [String: Any]?
+    URLSession.shared.dataTask(with: r) { d, _, _ in
+        if let d { out = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] }
+        done.signal()
+    }.resume()
+    return done.wait(timeout: .now() + seconds + 1) == .success ? out : nil
+}
+
+func tail(_ path: String, _ bytes: UInt64 = 16000) -> [Substring] {
+    guard let f = FileHandle(forReadingAtPath: path) else { return [] }
+    defer { try? f.close() }
+    let size = (try? f.seekToEnd()) ?? 0
+    try? f.seek(toOffset: size > bytes ? size - bytes : 0)
+    return String(decoding: (try? f.readToEnd()) ?? Data(), as: UTF8.self).split(separator: "\n")
+}
+
+var made: [String: NSRegularExpression] = [:]
+func pick(_ line: Substring, _ pattern: String) -> String? {
+    if made[pattern] == nil { made[pattern] = try? NSRegularExpression(pattern: pattern) }
+    let s = String(line)
+    guard let m = made[pattern]?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)), let r = Range(m.range(at: 1), in: s) else { return nil }
+    return String(s[r]).replacingOccurrences(of: ",", with: "")
+}
+
+let omlxUsage = home + "/.omlx/usage.sqlite3"
+let magnitudeUsage = home + "/.magnitude/serving-usage.sqlite"
+
+final class Collector {
+    var prices = Prices(), began: Date?, wasBusy = false, saved = Totals(), order: [String] = []
+    var counted = Date.distantPast, tried = Date.distantPast, seen = Set<String>()
+    init() { if let d = FileManager.default.contents(atPath: priceFile), let p = try? JSONDecoder().decode(Prices.self, from: d) { prices = p } }
+
+    var wanted: Set<String> { Set(rules.compactMap(\.price) + [compareID]) }
+
+    func refreshPrices() {   // public price lists, once a day; nothing about you is sent
+        let stale = Date().timeIntervalSince1970 - prices.at > 86400 || prices.currency != currency || !wanted.isSubset(of: Set(prices.list.keys))
+        guard stale, Date().timeIntervalSince(tried) > 1800 else { return }
+        tried = Date()
+        guard let all = fetch("https://openrouter.ai/api/v1/models", 15)?["data"] as? [[String: Any]] else { return }
+        var p = prices
+        for x in all {
+            guard let id = x["id"] as? String, wanted.contains(id), let price = x["pricing"] as? [String: Any] else { continue }
+            func v(_ n: String) -> Double? { (price[n] as? String).flatMap(Double.init) }
+            if let i = v("prompt"), let o = v("completion") { p.list[id] = Price(i: i, o: o, c: v("input_cache_read") ?? i) }
+        }
+        if currency == "USD" { p.rate = 1; p.currency = "USD" }
+        else if let r = (fetch("https://api.frankfurter.dev/v1/latest?base=USD&symbols=\(currency)", 10)?["rates"] as? [String: Any])?[currency] as? Double { p.rate = r; p.currency = currency }
+        else { p.rate = 1; p.currency = "USD" }   // no exchange rate: show dollars, not wrong numbers
+        p.at = Date().timeIntervalSince1970; prices = p
+        try? FileManager.default.createDirectory(atPath: supportDir, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(p).write(to: URL(fileURLWithPath: priceFile))
+    }
+
+    /// nil if a database exists but could not be read, so the last good figures stay on screen.
+    func records() -> [Record]? {
+        var all: [Record] = []
+        for (path, sql) in [
+            (omlxUsage, "select timestamp_hour,model_id,prompt_tokens,cached_tokens,completion_tokens,requests,generation_seconds from model_usage_hourly"),
+            (magnitudeUsage, "select completed_at/1000,model,ifnull(input,0),ifnull(cached,0),ifnull(output,0),1,ifnull(generation_ms,0)/1000.0 from usage")
+        ] where FileManager.default.fileExists(atPath: path) {
+            guard let r = rows(path, sql) else { return nil }
+            all += r.compactMap { r in
+                guard r.count == 7, let t = Double(r[0]) else { return nil }
+                let n = { (i: Int) in Double(r[i]) ?? 0 }
+                return Record(time: t, model: r[1], input: n(2), cached: n(3), output: n(4), requests: n(5), seconds: n(6))
+            }
+        }
+        return all
+    }
+
+    func count() {
+        guard let all = records() else { return }
+        func cost(_ r: Record, _ id: String?) -> Double? {
+            guard let id, let p = prices.list[id] else { return nil }
+            let cached = min(r.cached, r.input)
+            return ((r.input - cached) * p.i + cached * p.c + r.output * p.o) * prices.rate
+        }
+        saved = aggregate(all, rules: rules) { (cost($0, rule($0.model, rules)?.price), cost($0, compareID) ?? 0) }
+        // Colours follow all-time output, so a model keeps its colour across Today, 7 Days and All
+        var sum: [String: Double] = [:]
+        for b in saved.series[2] { sum.merge(b.models, uniquingKeysWith: +) }
+        order = sum.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map(\.key)
+    }
+
+    func tasks() -> [String] {   // optional: shown only if Hermes or T3 Code is installed
+        let now = Date().timeIntervalSince1970
+        var out = (rows(home + "/.hermes/state.db", "select coalesce(s.title,''),s.source from session_turn_leases l left join sessions s on s.id=l.conversation_id where l.expires_at>\(now) limit 3") ?? []).map { r -> String in
+            let from = r[1] == "cron" ? "Scheduled job" : "Hermes"
+            return r[0].isEmpty ? from : "\(from): \(r[0])"
+        }
+        out += (rows(home + "/.t3/userdata/statev2.sqlite", "select t.title, exists(select 1 from orchestration_v2_projection_runtime_requests q where q.thread_id=r.thread_id and q.status='pending') from orchestration_v2_projection_runs r join orchestration_v2_projection_threads t on t.thread_id=r.thread_id where r.status in ('preparing','starting','running','waiting') and t.deleted_at is null order by 2 limit 4") ?? []).map { ($0[1] == "1" ? "Needs your OK · T3 Code: " : "T3 Code: ") + ($0[0].isEmpty ? "untitled" : $0[0]) }
+        return out
+    }
+
+    func magnitudeRunning() -> Bool {
+        guard FileManager.default.fileExists(atPath: magnitudeUsage) else { return false }
+        let p = Process(), pipe = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/bin/ps"); p.arguments = ["-axo", "comm="]; p.standardOutput = pipe
+        guard (try? p.run()) != nil else { return false }
+        let d = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+        return String(decoding: d, as: UTF8.self).split(separator: "\n").filter { $0.hasSuffix("/magnitude-inference") }.count > 1
+    }
+
+    func snap() -> Snap {
+        refreshPrices()
+        var s = Snap(), id = "", magnitude = false
+        if let st = fetch(engine.url + "/api/status", key: engine.key), st["loaded_models"] != nil {
+            s.phase = .empty
+            let active = st["active_requests"] as? Int ?? 0
+            s.waiting = st["waiting_requests"] as? Int ?? 0
+            id = (st["loaded_models"] as? [String])?.first ?? ""
+            if !id.isEmpty { s.phase = active > 0 ? .writing : .idle; s.memory = (st["model_memory_used"] as? Double ?? 0) / 1_073_741_824 }
+            else if (st["models_loading"] as? Int ?? 0) > 0 {
+                s.phase = .loading
+                let all = fetch(engine.url + "/v1/models/status", key: engine.key)?["models"] as? [[String: Any]]
+                id = all?.first { $0["is_loading"] as? Bool == true }?["id"] as? String ?? ""
+            }
+        }
+        if s.phase == .empty || s.phase == .off {
+            let live = ((try? FileManager.default.contentsOfDirectory(atPath: home + "/.hermes/plugin-data/one-model")) ?? []).contains { $0.hasPrefix("deepseek-") && $0.hasSuffix(".live") }
+            let up = magnitudeRunning()
+            if up || live {
+                magnitude = true
+                id = rows(magnitudeUsage, "select model from usage where model!='unknown' order by completed_at desc limit 1")?.first?.first ?? ""
+                s.memory = up ? config.magnitudeMemoryGB ?? 0 : 0
+                s.phase = up ? (live ? .working : .idle) : .loading
+                if let r = rows(magnitudeUsage, "select output,generation_ms,first_token_ms from usage where output>=20 and generation_ms>0 order by completed_at desc limit 1")?.first {
+                    s.lastOut = Double(r[0]) ?? 0; s.speed = s.lastOut / ((Double(r[1]) ?? 1) / 1000); s.firstToken = (Double(r[2]) ?? 0) / 1000
+                }
+            }
+        }
+        // Speed of the last answer, and whether oMLX is still reading the prompt (from its per-model log, if there is one)
+        let dir = home + "/.omlx/logs/splash/"
+        if !magnitude, !id.isEmpty, let file = (try? FileManager.default.contentsOfDirectory(atPath: dir))?
+            .filter({ $0.hasSuffix(".log") && $0.contains(id) })
+            .max(by: { modified(dir + $0) < modified(dir + $1) }) {
+            var open: [String: Bool] = [:]
+            for l in tail(dir + file) {
+                if l.contains(" Loading · ") { open = [:] }
+                else if l.contains("Started · request"), let n = pick(l, "request ([0-9,]+)") { open[n] = false }
+                else if l.contains("TTFT of request"), let n = pick(l, "request ([0-9,]+)") { if open[n] != nil { open[n] = true } }
+                else if l.contains(" · request"), let n = pick(l, "request ([0-9,]+)") {
+                    open[n] = nil
+                    if l.contains("Done · "), let v = pick(l, "([0-9.,]+) tok/s").flatMap(Double.init), let o = pick(l, "output ([0-9,]+)").flatMap(Double.init), o >= 20 {
+                        s.speed = v; s.lastOut = o; s.firstToken = pick(l, "TTFT ([0-9.,]+)s").flatMap(Double.init) ?? 0
+                    }
+                }
+            }
+            if s.phase == .writing, !open.isEmpty, !open.values.contains(true) { s.phase = .reading }
+        }
+        s.model = modelName(id, rules); s.uncensored = isUncensored(id, rules)
+        s.tasks = tasks().filter { s.busy || $0.hasPrefix("Needs") }
+        if s.busy != wasBusy { began = s.busy ? Date() : nil }
+        wasBusy = s.busy; s.since = began
+        var level: Int32 = 0, size = MemoryLayout<Int32>.size
+        if sysctlbyname("kern.memorystatus_level", &level, &size, nil, 0) == 0 { s.freeRAM = Int(level) }
+        if Date().timeIntervalSince(counted) > 12 { counted = Date(); count() }
+        s.totals = saved; s.order = order; s.rate = prices.rate; s.money = prices.currency
+        return s
+    }
+}
+
+func modified(_ path: String) -> Date { (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date ?? .distantPast }
+
+final class Store: ObservableObject {
+    @Published var s = Snap()
+    let c = Collector(), q = DispatchQueue(label: "pulse")
+    func start() { q.async { self.loop() } }
+    func loop() {
+        let n = c.snap()
+        DispatchQueue.main.async { self.s = n }
+        q.asyncAfter(deadline: .now() + (n.busy ? 1 : 3)) { self.loop() }
+    }
+}
+
+// MARK: - Views
+
+func short(_ n: Double) -> String {
+    n >= 999_950_000 ? String(format: "%.2fB", n / 1e9) : n >= 999_950 ? String(format: "%.1fM", n / 1e6) : n >= 1e3 ? String(format: "%.1fK", n / 1e3) : String(Int(n))
+}
+func money(_ v: Double, _ code: String) -> String {
+    let style = FloatingPointFormatStyle<Double>.Currency(code: code).presentation(.narrow)
+    if v > 0 && v < 0.01 { return "<" + 0.01.formatted(style) }
+    return v >= 1000 ? v.formatted(style.precision(.fractionLength(0))) : v.formatted(style)
+}
+func axis(_ n: Double) -> String { n >= 1e6 ? String(format: "%gM", n / 1e6) : n >= 1e3 ? String(format: "%gK", n / 1e3) : n >= 1 ? String(Int(n)) : "0" }
+
+final class Hover: ObservableObject { @Published var at: Int?; init(_ h: Int? = nil) { at = h } }
+
+final class Login: ObservableObject {
+    @Published var on = SMAppService.mainApp.status == .enabled
+    func set(_ wanted: Bool) {
+        try? wanted ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
+        on = SMAppService.mainApp.status == .enabled
+    }
+}
+
+/// The five busiest models get their own colour; the rest are added together as "Other".
+struct Palette {
+    let names: [String]
+    init(_ order: [String]) { names = Array(order.prefix(5)) }
+    static let colors: [Color] = [.blue, .purple, .orange, .pink, .teal]
+    func slices(_ models: [String: Double]) -> [(name: String, value: Double, color: Color)] {
+        let other = models.filter { !names.contains($0.key) }.values.reduce(0, +)
+        return names.enumerated().map { ($0.element, models[$0.element] ?? 0, Self.colors[$0.offset]) } + [("Other", other, .gray)]
+    }
+}
+
+struct Segments: View {
+    let names: [String]; @Binding var on: Int
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width / Double(names.count)
+            ZStack(alignment: .leading) {
+                Capsule().fill(.primary.opacity(0.07))
+                Capsule().fill(.primary.opacity(0.14)).padding(2).frame(width: w).offset(x: w * Double(on))
+                HStack(spacing: 0) { ForEach(names.indices, id: \.self) { i in
+                    Button { withAnimation(.snappy(duration: 0.25)) { on = i } } label: {
+                        Text(names[i]).font(.system(size: 12, weight: on == i ? .semibold : .regular)).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityAddTraits(on == i ? .isSelected : [])
+                } }
+            }
+        }.frame(height: 26)
+    }
+}
+
+struct UsageChart: View {
+    let bars: [Bucket], period: Int, palette: Palette, money: (Double) -> String
+    @ObservedObject var hov: Hover
+    let high = 78.0, gutter = 34.0
+    func date(_ d: Date, _ format: String) -> String { let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate(format); return f.string(from: d) }
+    func name(_ i: Int) -> String {
+        let d = bars[i].start
+        if period == 0 { return String(format: "%02d:00 – %02d:00", i, (i + 1) % 24) }
+        if bars[i].days == 7 { return "Week of " + date(d, "d MMM") }
+        if bars[i].days > 1 { return "\(bars[i].days) days from " + date(d, "d MMM yyyy") }
+        if Calendar.current.isDateInToday(d) { return "Today" }
+        return date(d, "EEEE d MMM")
+    }
+    func tick(_ i: Int) -> String {
+        switch period {
+        case 0: return i % 6 == 0 ? String(format: "%02d", i) : ""
+        case 1: return date(bars[i].start, "EEE")
+        default: return i % max(1, Int(ceil(Double(bars.count) / 4))) == 0 ? date(bars[i].start, "d MMM") : ""
+        }
+    }
+    var body: some View {
+        let top = roundTop(bars.map(\.u.output).max() ?? 0), gap = period == 1 ? 10.0 : bars.count > 20 ? 3.0 : 5.0
+        VStack(spacing: 4) {
+            ZStack(alignment: .topLeading) {
+                VStack(spacing: 0) { ForEach(0..<3, id: \.self) { k in
+                    HStack(spacing: 6) {
+                        Rectangle().fill(.primary.opacity(k == 2 ? 0.18 : 0.08)).frame(height: 0.5)
+                        Text(axis(top * Double(2 - k) / 2)).font(.system(size: 9)).foregroundStyle(.secondary).monospacedDigit().frame(width: gutter - 6, alignment: .leading)
+                    }.frame(height: 0)
+                    if k < 2 { Spacer(minLength: 0) }
+                } }.frame(height: high)
+                GeometryReader { g in
+                    HStack(alignment: .bottom, spacing: gap) { ForEach(bars.indices, id: \.self) { i in
+                        let slices = palette.slices(bars[i].models), heights = barHeights(slices.map(\.value), top: top, high: high)
+                        // One flat colour per model, with a hairline between them so the stack reads clearly
+                        VStack(spacing: 0) { ForEach(Array(slices.indices.reversed()), id: \.self) { k in
+                            if heights[k] > 0 { Rectangle().fill(slices[k].color).frame(height: heights[k])
+                                .overlay(alignment: .top) { Rectangle().fill(Color(nsColor: .windowBackgroundColor).opacity(0.5)).frame(height: 0.5) } }
+                        } }
+                        .frame(maxWidth: .infinity).clipShape(UnevenRoundedRectangle(topLeadingRadius: 2.5, topTrailingRadius: 2.5, style: .continuous))
+                        .opacity(hov.at == nil || hov.at == i ? 1 : 0.35)
+                    } }
+                    .frame(width: g.size.width, height: high, alignment: .bottom).contentShape(Rectangle())
+                    .onContinuousHover { p in
+                        var n: Int? = nil
+                        if case .active(let at) = p, !bars.isEmpty { n = min(bars.count - 1, max(0, Int(at.x / g.size.width * Double(bars.count)))) }
+                        if n != hov.at { hov.at = n }
+                    }
+                    .overlay(alignment: .bottomLeading) {
+                        if let i = hov.at, i < bars.count {
+                            let x = (Double(i) + 0.5) / Double(bars.count) * g.size.width
+                            ZStack(alignment: .bottomLeading) {
+                                Rectangle().fill(.secondary.opacity(0.6)).frame(width: 1, height: high + 6).offset(x: x - 0.5)
+                                card(i).offset(x: min(max(-4, x - 95), g.size.width + gutter - 186), y: -(high + 6))
+                            }.allowsHitTesting(false)
+                        }
+                    }
+                }.frame(height: high).padding(.trailing, gutter)
+            }
+            HStack(spacing: gap) { ForEach(bars.indices, id: \.self) { i in
+                Color.clear.frame(maxWidth: .infinity).frame(height: 11).overlay(alignment: period == 1 ? .center : .leading) { Text(tick(i)).font(.system(size: 9)).foregroundStyle(hov.at == i ? .primary : .secondary).fixedSize() }
+            } }.padding(.trailing, gutter)
+        }
+    }
+    func card(_ i: Int) -> some View {
+        let x = bars[i]
+        func line(_ l: String, _ v: String, _ c: Color? = nil) -> some View {
+            HStack(spacing: 5) { if let c { Circle().fill(c).frame(width: 6, height: 6) }; Text(l).foregroundStyle(.secondary).lineLimit(1); Spacer(); Text(v).fontWeight(.medium).monospacedDigit() }
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(name(i)).font(.system(size: 11, weight: .semibold))
+            if x.answers == 0 { Text("Nothing ran").foregroundStyle(.secondary) } else {
+                ForEach(palette.slices(x.models).filter { $0.value > 0 }, id: \.name) { m in line(m.name, short(m.value) + " written", m.color) }
+                Divider()
+                line("Answers", short(x.answers))
+                line("Tokens read", short(x.u.input))
+                line("From cache", x.u.input > 0 ? "\(Int(x.u.cached / x.u.input * 100))%" : "–")
+                if x.seconds > 0 { line("Average speed", String(format: "%.0f t/s", x.u.output / x.seconds)) }
+                if x.u.cost > 0 { line("Same models online", money(x.u.cost)) }
+                line(compareName, money(x.u.compare))
+            }
+        }.font(.system(size: 10)).padding(10).frame(width: 190, alignment: .leading)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+    }
+}
+
+struct Panel: View {
+    let s: Snap
+    @AppStorage("period") var saved = 0
+    var live = true
+    @StateObject var hov = Hover()
+    @StateObject var login = Login()
+    var period: Int { min(2, max(0, saved)) }
+    var tint: Color { switch s.phase { case .writing, .working: .green; case .reading: .cyan; case .loading: .orange; case .idle: .blue; default: .gray } }
+
+    func module<V: View>(@ViewBuilder _ v: () -> V) -> some View {
+        v().padding(12).frame(maxWidth: .infinity, alignment: .leading).background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+    func title(_ t: String, _ icon: String, _ c: Color) -> some View {
+        HStack(spacing: 4) { Image(systemName: icon).font(.system(size: 10, weight: .semibold)); Text(t).font(.system(size: 11, weight: .semibold)) }.foregroundStyle(c)
+    }
+    func big(_ v: String, _ unit: String = "", _ size: Double = 24) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Text(v).font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit().contentTransition(.numericText())
+            if !unit.isEmpty { Text(unit).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary) }
+        }.lineLimit(1)
+    }
+
+    var header: some View {
+        HStack(spacing: 10) {
+            Image(systemName: s.busy ? "waveform" : "cpu").font(.system(size: 17, weight: .medium)).foregroundStyle(.white)
+                .symbolEffect(.variableColor.iterative, isActive: s.busy && live)
+                .frame(width: 36, height: 36).background(tint.gradient, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Text(s.model.isEmpty ? "Local AI" : s.model).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                    if s.uncensored && !s.model.isEmpty {
+                        Text("UNCENSORED").font(.system(size: 7.5, weight: .bold)).kerning(0.3).foregroundStyle(.white).fixedSize()
+                            .padding(.horizontal, 5).padding(.vertical, 2).background(.red, in: Capsule())
+                    }
+                }
+                HStack(spacing: 4) {
+                    Text(s.phase.rawValue)
+                    if s.busy, let b = s.since { if live { Text(b, style: .timer).monospacedDigit() } else { Text("0:12") } }
+                    if s.waiting > 0 { Text("· \(s.waiting) waiting") }
+                }.font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }.padding(.horizontal, 4)
+    }
+
+    var cost: some View {
+        let u = s.totals.usage[period], unpriced = s.totals.unpriced[period], all = u.input + u.output
+        let missing = all > 0 ? unpriced / all : 0
+        let same = missing >= 0.999 ? "–" : money(u.cost, s.money)
+        return module { VStack(alignment: .leading, spacing: 6) {
+            title("Cost If Online", "banknote.fill", .green)
+            HStack(spacing: 8) { ForEach([("Same models", same), (compareName, money(u.compare, s.money))], id: \.0) { p in
+                VStack(alignment: .leading, spacing: 0) { big(p.1, "", 20).minimumScaleFactor(0.6); Text(p.0).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }.frame(maxWidth: .infinity, alignment: .leading)
+            } }
+            if missing >= 0.005 {
+                Text(missing >= 0.999 ? "No online price set for your models (see README)" : "\(Int((missing * 100).rounded()))% of tokens have no online price")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+        } }
+    }
+
+    var body: some View {
+        let u = s.totals.usage[period], bars = s.totals.series[period], palette = Palette(s.order)
+        let shown = palette.slices(bars.reduce(into: [:]) { $0.merge($1.models, uniquingKeysWith: +) }).filter { $0.value > 0 }
+        VStack(alignment: .leading, spacing: 10) {
+            header
+            if s.busy || !s.tasks.isEmpty {
+                module { VStack(alignment: .leading, spacing: 5) {
+                    title(s.busy ? "Doing Now" : "Waiting for You", s.busy ? "sparkles" : "hand.raised.fill", s.busy ? tint : .orange)
+                    if s.tasks.isEmpty { Text("Answering a request").font(.system(size: 13)) }
+                    ForEach(Array(s.tasks.enumerated()), id: \.offset) { _, t in Text(t).font(.system(size: 13)).lineLimit(2).foregroundStyle(t.hasPrefix("Needs") ? .orange : .primary) }
+                } }
+            }
+            HStack(spacing: 10) {
+                module { VStack(alignment: .leading, spacing: 3) {
+                    title("Speed", "bolt.fill", .green)
+                    big(s.lastOut > 0 ? String(format: "%.0f", s.speed) : "–", "tokens/s")
+                    Text(s.lastOut > 0 ? "First word " + (s.firstToken < 0.1 ? "under 0.1s" : String(format: "%.1fs", s.firstToken)) : "No answers yet").font(.system(size: 10)).foregroundStyle(.secondary)
+                } }
+                module { HStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        title("Memory", "memorychip.fill", .indigo)
+                        big(s.memory > 0 ? String(format: "%.0f", s.memory) : "–", "GB")
+                        Text("\(s.freeRAM)% of Mac free").font(.system(size: 10)).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    ZStack {
+                        Circle().stroke(.primary.opacity(0.1), lineWidth: 5)
+                        Circle().trim(from: 0, to: Double(100 - s.freeRAM) / 100).stroke(s.freeRAM < 10 ? Color.red : .indigo, style: StrokeStyle(lineWidth: 5, lineCap: .round)).rotationEffect(.degrees(-90))
+                    }.frame(width: 32, height: 32).accessibilityHidden(true)
+                } }
+            }
+            Segments(names: ["Today", "7 Days", "All"], on: Binding(get: { period }, set: { hov.at = nil; saved = $0 }))
+            module { VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 2) { title("Tokens Written", "chart.bar.fill", .blue); big(short(u.output), "", 26) }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("\(short(u.input)) read").monospacedDigit()
+                        Text(u.input > 0 ? "\(Int(u.cached / u.input * 100))% from cache" : "–").monospacedDigit()
+                    }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.bottom, 3)
+                }
+                if bars.isEmpty {
+                    Text("Counting…").font(.system(size: 11)).foregroundStyle(.secondary)
+                } else {
+                    UsageChart(bars: bars, period: period, palette: palette, money: { money($0, s.money) }, hov: hov).zIndex(1)
+                }
+                if !shown.isEmpty {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3), alignment: .leading, spacing: 4) {
+                        ForEach(shown, id: \.name) { m in HStack(spacing: 4) { Circle().fill(m.color).frame(width: 6, height: 6); Text(m.name).lineLimit(1) } }
+                    }.font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+            } }.zIndex(1)
+            cost
+            HStack {
+                Toggle("Open at login", isOn: Binding(get: { login.on }, set: { login.set($0) })).toggleStyle(.checkbox).controlSize(.small)
+                Spacer()
+                Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.plain).keyboardShortcut("q")
+            }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 6)
+        }.padding(14).frame(width: 330)
+    }
+}
+
+// MARK: - App
+
+struct Pulse: App {
+    @StateObject var store = Store()
+    init() { NSApplication.shared.setActivationPolicy(.accessory) }
+    var body: some Scene {
+        MenuBarExtra { Panel(s: store.s) } label: { Bar(store: store) }.menuBarExtraStyle(.window)
+    }
+}
+
+struct Bar: View {
+    @ObservedObject var store: Store
+    var text: String {
+        let s = store.s, m = s.model.split(separator: " ").first.map { String($0.prefix(14)) } ?? ""
+        switch s.phase {
+        case .writing: return s.speed > 0 ? "\(m) \(Int(s.speed)) t/s" : "\(m) writing"
+        case .working: return "\(m) working"
+        case .reading: return "\(m) reading"
+        case .loading: return "\(m) loading"
+        case .idle: return m
+        case .empty: return ""
+        case .off: return "off"
+        }
+    }
+    var body: some View {
+        HStack(spacing: 4) { Image(systemName: store.s.busy ? "waveform" : "cpu"); if !text.isEmpty { Text(text).monospacedDigit() } }
+            .onAppear { store.start() }
+    }
+}
+
+/// Made-up figures for screenshots, so nothing personal ends up in them.
+func demo() -> Snap {
+    let now = Calendar.current.date(bySettingHour: 17, minute: 0, second: 0, of: Date())!
+    var records: [Record] = []
+    for day in 0..<14 {
+        for (i, hour) in [1, 8, 9, 11, 12, 14, 15, 16].enumerated() {
+            let t = Calendar.current.date(byAdding: .day, value: -day, to: Calendar.current.date(bySettingHour: hour, minute: 0, second: 0, of: now)!)!.timeIntervalSince1970
+            let size = Double(6000 + (day * 7919 + i * 5417) % 30000)
+            records.append(Record(time: t, model: ["Qwen4-35B", "Qwen4-35B", "Gemma4-26B", "DeepSeek-V4.1"][(i + day) % 4], input: size * 40, cached: size * 33, output: size, requests: 12, seconds: size / 62))
+        }
+    }
+    var s = Snap(model: "Qwen 4", uncensored: false, phase: .writing, memory: 24, since: Date(), speed: 62, lastOut: 500, firstToken: 0.8, freeRAM: 46)
+    s.totals = aggregate(records, now: now) { r in ((r.input - r.cached) * 2e-8 + r.cached * 2e-8 + r.output * 1.5e-7, (r.input - r.cached) * 5e-6 + r.cached * 5e-7 + r.output * 2.5e-5) }
+    s.order = ["Qwen 4", "Gemma 4", "DeepSeek V4.1"]
+    return s
+}
+
+@main struct Main {
+    @MainActor static func main() {
+        let a = CommandLine.arguments
+        func value(_ flag: String) -> String? { a.firstIndex(of: flag).flatMap { a.count > $0 + 1 ? a[$0 + 1] : nil } }
+        if let path = value("--icon") {
+            let v = Image(systemName: "waveform").font(.system(size: 400, weight: .semibold)).foregroundStyle(.white).frame(width: 824, height: 824)
+                .background(LinearGradient(colors: [Color(red: 0.35, green: 0.72, blue: 1), Color(red: 0.25, green: 0.3, blue: 0.95)], startPoint: .top, endPoint: .bottom), in: RoundedRectangle(cornerRadius: 186, style: .continuous)).frame(width: 1024, height: 1024)
+            write(v, to: path, scale: 1)
+            return
+        }
+        if a.contains("--text") || a.contains("--render") {   // for bug reports and screenshots
+            let s = a.contains("--demo") ? demo() : Collector().snap()
+            print("\(s.model) | \(s.phase.rawValue) | \(String(format: "%.1f", s.memory)) GB | \(Int(s.speed)) tok/s | free \(s.freeRAM)%")
+            for (n, u) in zip(["today", "7 days", "all"], s.totals.usage) { print(n, Int(u.input), Int(u.cached), Int(u.output), money(u.cost, s.money), compareName, money(u.compare, s.money)) }
+            if let path = value("--render") {
+                let dark = !a.contains("--light")
+                let v = Panel(s: s, live: false, hov: Hover(value("--hover").flatMap { Int($0) })).background(dark ? Color(white: 0.13) : Color(white: 0.96)).environment(\.colorScheme, dark ? .dark : .light)
+                write(v, to: path, scale: 2)
+            }
+            return
+        }
+        Pulse.main()
+    }
+    @MainActor static func write<V: View>(_ v: V, to path: String, scale: Double) {
+        let r = ImageRenderer(content: v); r.scale = scale
+        if let t = r.nsImage?.tiffRepresentation, let png = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: path)) }
+    }
+}
