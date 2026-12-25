@@ -42,7 +42,7 @@ check(barHeights([1_000_000, 10], top: 2_000_000, high: 78)[1], 2, "a tiny slice
 check(barHeights([0, 10], top: 20, high: 78)[0], 0, "zero stays zero")
 
 // A query that cannot finish must say so, not hand back part of the answer
-let path = NSTemporaryDirectory() + "pulse-test-\(ProcessInfo.processInfo.processIdentifier).sqlite"
+let path = NSTemporaryDirectory() + "localume-test-\(ProcessInfo.processInfo.processIdentifier).sqlite"
 var db: OpaquePointer?
 sqlite3_open(path, &db)
 sqlite3_exec(db, "create table t(x); insert into t values (1), (-9223372036854775808)", nil, nil, nil)

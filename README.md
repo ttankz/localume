@@ -1,8 +1,8 @@
-# AI Pulse
+# Localume
 
 A macOS menu bar app that shows what your local AI is doing: the loaded model, speed, memory, tokens used, and what the same work would have cost online.
 
-<img src="docs/screenshot.png" width="330" alt="AI Pulse panel, shown with demo data">
+<img src="docs/screenshot.png" width="330" alt="Localume panel, shown with demo data">
 
 ## What it works with
 
@@ -21,8 +21,8 @@ Speed and the "Reading" status for oMLX come from per-model logs in `~/.omlx/log
 Needs macOS 14 or later and Apple's command line tools (`xcode-select --install`). Full Xcode is not needed.
 
 ```bash
-git clone <this repository> ai-pulse
-cd ai-pulse
+git clone <this repository> localume
+cd localume
 ./build.sh install
 ```
 
@@ -30,7 +30,7 @@ The app is built on your own Mac and signed locally. It appears in the menu bar,
 
 ## Settings (optional)
 
-Copy [config.example.json](config.example.json) to `~/Library/Application Support/AI Pulse/config.json`, keep only what you need, then quit and reopen the app.
+Copy [config.example.json](config.example.json) to `~/Library/Application Support/Localume/config.json`, keep only what you need, then quit and reopen the app.
 
 | Key | Meaning | Default |
 | --- | --- | --- |

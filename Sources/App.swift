@@ -200,7 +200,7 @@ func modified(_ path: String) -> Date { (try? FileManager.default.attributesOfIt
 
 final class Store: ObservableObject {
     @Published var s = Snap()
-    let c = Collector(), q = DispatchQueue(label: "pulse")
+    let c = Collector(), q = DispatchQueue(label: "localume")
     func start() { q.async { self.loop() } }
     func loop() {
         let n = c.snap()
@@ -473,7 +473,7 @@ struct Panel: View {
 
 // MARK: - App
 
-struct Pulse: App {
+struct LocalumeApp: App {
     @StateObject var store = Store()
     init() { NSApplication.shared.setActivationPolicy(.accessory) }
     var body: some Scene {
@@ -539,7 +539,7 @@ func demo() -> Snap {
             }
             return
         }
-        Pulse.main()
+        LocalumeApp.main()
     }
     @MainActor static func write<V: View>(_ v: V, to path: String, scale: Double) {
         let r = ImageRenderer(content: v); r.scale = scale

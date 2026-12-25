@@ -21,7 +21,7 @@ struct Config: Codable {
 }
 
 let home = NSHomeDirectory()
-let supportDir = home + "/Library/Application Support/AI Pulse"
+let supportDir = home + "/Library/Application Support/Localume"
 
 func rule(_ id: String, _ rules: [ModelRule]) -> ModelRule? {
     let s = id.lowercased()
