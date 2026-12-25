@@ -21,7 +21,7 @@ Speed and the "Reading" status for oMLX come from per-model logs in `~/.omlx/log
 Needs macOS 14 or later and Apple's command line tools (`xcode-select --install`). Full Xcode is not needed.
 
 ```bash
-git clone <this repository> localume
+git clone https://github.com/ttankz/localume.git
 cd localume
 ./build.sh install
 ```
