@@ -18,7 +18,7 @@ codesign --force -s - "$A"
 echo "Built $A"
 if [ "${1:-}" = install ]; then
   mkdir -p "$HOME/Applications"
-  pkill -x "Localume" || true
+  if pkill -x "Localume"; then sleep 2; fi
   rm -rf "$HOME/Applications/Localume.app"
   cp -R "$A" "$HOME/Applications/"
   open "$HOME/Applications/Localume.app"

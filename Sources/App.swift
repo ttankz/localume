@@ -8,7 +8,12 @@ let config: Config = FileManager.default.contents(atPath: supportDir + "/config.
 let rules = config.models ?? []
 let compareID = config.compareModel ?? "anthropic/claude-opus-4.8"
 let compareName = config.compareName ?? (config.compareModel == nil ? "Claude Opus 4.8" : compareID.split(separator: "/").last.map(String.init) ?? compareID)
-let currency = (config.currency ?? Locale.current.currency?.identifier ?? "USD").uppercased()
+var automaticCurrency: String { (config.currency ?? Locale.current.currency?.identifier ?? "USD").uppercased() }
+// Chosen in Settings; empty means automatic
+var currency: String {
+    let chosen = UserDefaults.standard.string(forKey: "currency") ?? ""
+    return chosen.isEmpty ? automaticCurrency : chosen
+}
 
 // Where oMLX is listening, from its own settings file
 let engine: (url: String, key: String) = {
@@ -63,15 +68,15 @@ let magnitudeUsage = home + "/.magnitude/serving-usage.sqlite"
 
 final class Collector {
     var prices = Prices(), began: Date?, wasBusy = false, saved = Totals(), order: [String] = []
-    var counted = Date.distantPast, tried = Date.distantPast, seen = Set<String>()
+    var counted = Date.distantPast, tried = Date.distantPast, asked = ""
     init() { if let d = FileManager.default.contents(atPath: priceFile), let p = try? JSONDecoder().decode(Prices.self, from: d) { prices = p } }
 
     var wanted: Set<String> { Set(rules.compactMap(\.price) + [compareID]) }
 
     func refreshPrices() {   // public price lists, once a day; nothing about you is sent
         let stale = Date().timeIntervalSince1970 - prices.at > 86400 || prices.currency != currency || !wanted.isSubset(of: Set(prices.list.keys))
-        guard stale, Date().timeIntervalSince(tried) > 1800 else { return }
-        tried = Date()
+        guard stale, asked != currency || Date().timeIntervalSince(tried) > 1800 else { return }
+        tried = Date(); asked = currency; counted = .distantPast
         guard let all = fetch("https://openrouter.ai/api/v1/models", 15)?["data"] as? [[String: Any]] else { return }
         var p = prices
         for x in all {
@@ -242,16 +247,73 @@ struct Palette {
     }
 }
 
+// MARK: - Motion
+
+let liquid = Animation.spring(response: 0.45, dampingFraction: 0.72)
+final class From: ObservableObject { var value = 0.0 }   // where the current move started
+
+let rendering = CommandLine.arguments.contains("--render")   // screenshots can't draw glass
+
+extension View {
+    /// Apple's Liquid Glass where the Mac has it; unchanged everywhere else.
+    @ViewBuilder func liquidGlass<S: Shape>(in shape: S, tint: Color? = nil) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *), !rendering { glassEffect(.regular.tint(tint), in: shape) } else { self }
+        #else
+        self
+        #endif
+    }
+}
+
+final class Shown: ObservableObject { @Published var open = false }   // is the panel on screen?
+
+/// A slow pulse. The animator only exists while it is wanted: left idle, it spins the CPU.
+struct Breathing: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on { content.phaseAnimator([1.0, 1.07]) { icon, size in icon.scaleEffect(size) } animation: { _ in .easeInOut(duration: 1.1) } }
+        else { content }
+    }
+}
+
+/// Drives the bars rising from the baseline.
+final class Grow: ObservableObject {
+    @Published var up: Bool
+    init(_ up: Bool) { self.up = up }
+    func replay() { guard !rendering else { return }; up = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { self.up = true } }
+}
+
+/// A pill that stretches like a drop of liquid as it moves between slots.
+struct Blob: Shape {
+    var position: Double, from: Double, to: Double
+    var animatableData: Double { get { position } set { position = newValue } }
+    func path(in r: CGRect) -> Path {
+        let e = blobEdges(position, from: from, to: to), squash = min(r.height * 0.12, (e.hi - e.lo - 1) * r.height * 0.16)
+        let box = CGRect(x: r.minX + e.lo * r.width, y: r.minY, width: (e.hi - e.lo) * r.width, height: r.height).insetBy(dx: 0, dy: max(0, squash))
+        return Capsule().path(in: box)
+    }
+}
+
 struct Segments: View {
     let names: [String]; @Binding var on: Int
+    @StateObject var start = From()
+    @Environment(\.accessibilityReduceMotion) var still
     var body: some View {
         GeometryReader { g in
             let w = g.size.width / Double(names.count)
             ZStack(alignment: .leading) {
                 Capsule().fill(.primary.opacity(0.07))
-                Capsule().fill(.primary.opacity(0.14)).padding(2).frame(width: w).offset(x: w * Double(on))
+                let pill = Blob(position: Double(on), from: start.value, to: Double(on))
+                pill.fill(.primary.opacity(0.14)).liquidGlass(in: pill)
+                    .frame(width: w - 4, height: g.size.height - 4)
+                    .offset(x: 2)
+                    .animation(still ? nil : liquid, value: on)
                 HStack(spacing: 0) { ForEach(names.indices, id: \.self) { i in
-                    Button { withAnimation(.snappy(duration: 0.25)) { on = i } } label: {
+                    Button {
+                        guard i != on else { return }
+                        start.value = Double(on)
+                        withAnimation(still ? nil : liquid) { on = i }
+                    } label: {
                         Text(names[i]).font(.system(size: 12, weight: on == i ? .semibold : .regular)).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityAddTraits(on == i ? .isSelected : [])
                 } }
@@ -260,9 +322,51 @@ struct Segments: View {
     }
 }
 
+struct BlobSwitch: View {
+    @Binding var isOn: Bool
+    @StateObject var start = From()
+    @Environment(\.accessibilityReduceMotion) var still
+    var body: some View {
+        let position = isOn ? 1.0 : 0.0
+        ZStack(alignment: .leading) {
+            Capsule().fill(.primary.opacity(0.16))
+            Capsule().fill(Color.green).opacity(position)
+            let knob = Knob(position: position, from: start.value, to: position)
+            knob.fill(.white).liquidGlass(in: knob, tint: .white).shadow(color: .black.opacity(0.3), radius: 1.5, y: 1)
+        }
+        .animation(still ? nil : liquid, value: isOn)
+        .frame(width: 34, height: 20).contentShape(Capsule())
+        .onTapGesture { start.value = position; withAnimation(still ? nil : liquid) { isOn.toggle() } }
+    }
+    struct Knob: Shape {
+        var position: Double, from: Double, to: Double
+        var animatableData: Double { get { position } set { position = newValue } }
+        func path(in r: CGRect) -> Path {
+            let e = blobEdges(position, from: from, to: to), d = r.height - 4, travel = r.width - r.height
+            return Capsule().path(in: CGRect(x: r.minX + 2 + e.lo * travel, y: r.minY + 2, width: d + (e.hi - e.lo - 1) * travel, height: d))
+        }
+    }
+}
+
+/// Settings pour out of the gear: a drop that grows from the top right corner, width first, then height.
+struct Pour: Shape {
+    var progress: Double, from: Double, to: Double
+    var animatableData: Double { get { progress } set { progress = newValue } }
+    func path(in r: CGRect) -> Path {
+        let e = blobEdges(progress, from: from, to: to)
+        let wide = max(0, min(1, e.hi - 1)), tall = max(0, min(1, e.lo))   // one edge leads, the other follows
+        let w = (r.width + 40) * (to > from ? wide : tall), h = (r.height + 40) * (to > from ? tall : wide)
+        guard w > 0.5, h > 0.5 else { return Path() }
+        let round = max(16, min(w, h) / 2 * (1 - max(0, min(1, progress))))
+        return RoundedRectangle(cornerRadius: min(round, min(w, h) / 2), style: .continuous).path(in: CGRect(x: r.maxX + 20 - w, y: r.minY - 20, width: w, height: h))
+    }
+}
+
 struct UsageChart: View {
     let bars: [Bucket], period: Int, palette: Palette, money: (Double) -> String
     @ObservedObject var hov: Hover
+    @ObservedObject var grow: Grow
+    @Environment(\.accessibilityReduceMotion) var still
     let high = 78.0, gutter = 34.0
     func date(_ d: Date, _ format: String) -> String { let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate(format); return f.string(from: d) }
     func name(_ i: Int) -> String {
@@ -300,7 +404,10 @@ struct UsageChart: View {
                                 .overlay(alignment: .top) { Rectangle().fill(Color(nsColor: .windowBackgroundColor).opacity(0.5)).frame(height: 0.5) } }
                         } }
                         .frame(maxWidth: .infinity).clipShape(UnevenRoundedRectangle(topLeadingRadius: 2.5, topTrailingRadius: 2.5, style: .continuous))
+                        .scaleEffect(y: grow.up || still ? 1 : 0.001, anchor: .bottom)
+                        .animation(grow.up ? .spring(response: 0.5, dampingFraction: 0.68).delay(0.35 * Double(i) / Double(bars.count)) : nil, value: grow.up)
                         .opacity(hov.at == nil || hov.at == i ? 1 : 0.35)
+                        .animation(.easeOut(duration: 0.15), value: hov.at)
                     } }
                     .frame(width: g.size.width, height: high, alignment: .bottom).contentShape(Rectangle())
                     .onContinuousHover { p in
@@ -309,13 +416,17 @@ struct UsageChart: View {
                         if n != hov.at { hov.at = n }
                     }
                     .overlay(alignment: .bottomLeading) {
-                        if let i = hov.at, i < bars.count {
-                            let x = (Double(i) + 0.5) / Double(bars.count) * g.size.width
-                            ZStack(alignment: .bottomLeading) {
-                                Rectangle().fill(.secondary.opacity(0.6)).frame(width: 1, height: high + 6).offset(x: x - 0.5)
-                                card(i).offset(x: min(max(-4, x - 95), g.size.width + gutter - 186), y: -(high + 6))
-                            }.allowsHitTesting(false)
+                        ZStack(alignment: .bottomLeading) {
+                            if let i = hov.at, i < bars.count {
+                                let x = (Double(i) + 0.5) / Double(bars.count) * g.size.width
+                                ZStack(alignment: .bottomLeading) {
+                                    Rectangle().fill(.secondary.opacity(0.6)).frame(width: 1, height: high + 6).offset(x: x - 0.5)
+                                    card(i).offset(x: min(max(-4, x - 95), g.size.width + gutter - 186), y: -(high + 6))
+                                }.transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+                            }
                         }
+                        .animation(still ? nil : .spring(response: 0.28, dampingFraction: 0.85), value: hov.at)
+                        .allowsHitTesting(false)
                     }
                 }.frame(height: high).padding(.trailing, gutter)
             }
@@ -354,6 +465,18 @@ struct Panel: View {
     var live = true
     @StateObject var hov = Hover()
     @StateObject var login = Login()
+    @AppStorage("settingsOpen") var settingsOpen = false
+    @AppStorage("showTasks") var showTasks = true
+    @AppStorage("showCost") var showCost = true
+    @AppStorage("showBarText") var showBarText = true
+    @AppStorage("showBadge") var showBadge = true
+    @AppStorage("currency") var chosenCurrency = ""
+    @StateObject var pourStart = From()
+    @Environment(\.accessibilityReduceMotion) var still
+    @StateObject var grow = Grow(rendering)
+    @StateObject var window = Shown()
+    var shown: Bool { window.open }
+    var pourAt: Double? = nil   // for screenshots of the transition
     var period: Int { min(2, max(0, saved)) }
     var tint: Color { switch s.phase { case .writing, .working: .green; case .reading: .cyan; case .loading: .orange; case .idle: .blue; default: .gray } }
 
@@ -365,7 +488,7 @@ struct Panel: View {
     }
     func big(_ v: String, _ unit: String = "", _ size: Double = 24) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Text(v).font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit().contentTransition(.numericText())
+            Text(v).font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit().contentTransition(.numericText()).animation(still ? nil : .snappy(duration: 0.4), value: v)
             if !unit.isEmpty { Text(unit).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary) }
         }.lineLimit(1)
     }
@@ -373,12 +496,14 @@ struct Panel: View {
     var header: some View {
         HStack(spacing: 10) {
             Image(systemName: s.busy ? "waveform" : "cpu").font(.system(size: 17, weight: .medium)).foregroundStyle(.white)
-                .symbolEffect(.variableColor.iterative, isActive: s.busy && live)
+                .symbolEffect(.variableColor.iterative, isActive: s.busy && live && shown && !still)
                 .frame(width: 36, height: 36).background(tint.gradient, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .animation(.easeInOut(duration: 0.6), value: s.phase)
+                .modifier(Breathing(on: s.busy && live && shown && !still))
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     Text(s.model.isEmpty ? "Local AI" : s.model).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                    if s.uncensored && !s.model.isEmpty {
+                    if showBadge && s.uncensored && !s.model.isEmpty {
                         Text("UNCENSORED").font(.system(size: 7.5, weight: .bold)).kerning(0.3).foregroundStyle(.white).fixedSize()
                             .padding(.horizontal, 5).padding(.vertical, 2).background(.red, in: Capsule())
                     }
@@ -390,6 +515,12 @@ struct Panel: View {
                 }.font(.system(size: 12)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+            Button {
+                hov.at = nil; pourStart.value = settingsOpen ? 1 : 0
+                withAnimation(still ? nil : .spring(response: 0.55, dampingFraction: 0.82)) { settingsOpen.toggle() }
+            } label: {
+                Image(systemName: settingsOpen ? "xmark" : "gearshape").contentTransition(.symbolEffect(.replace)).font(.system(size: 14)).frame(width: 26, height: 26).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(settingsOpen ? "Close settings" : "Settings").help(settingsOpen ? "Close settings" : "Settings")
         }.padding(.horizontal, 4)
     }
 
@@ -409,12 +540,70 @@ struct Panel: View {
         } }
     }
 
+    func toggle(_ label: String, _ on: Binding<Bool>) -> some View {
+        HStack { Text(label); Spacer(); BlobSwitch(isOn: on) }
+            .accessibilityRepresentation { Toggle(label, isOn: on) }
+    }
+
+    var settings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            module { VStack(alignment: .leading, spacing: 8) {
+                title("General", "gearshape.fill", .gray)
+                toggle("Open at login", Binding(get: { login.on }, set: { login.set($0) }))
+                toggle("Model name in menu bar", $showBarText)
+            } }
+            module { VStack(alignment: .leading, spacing: 8) {
+                title("Panel", "rectangle.grid.1x2.fill", .blue)
+                toggle("Current tasks", $showTasks)
+                toggle("Cost if online", $showCost)
+                toggle("Uncensored badge", $showBadge)
+                HStack {
+                    Text("Currency"); Spacer()
+                    Picker("Currency", selection: $chosenCurrency) {
+                        Text("Automatic (\(automaticCurrency))").tag("")
+                        ForEach(["GBP", "USD", "EUR", "CAD", "AUD", "CHF", "JPY", "INR"], id: \.self) { Text($0).tag($0) }
+                    }.labelsHidden().fixedSize()
+                }
+            } }
+            module { VStack(alignment: .leading, spacing: 6) {
+                title("Advanced", "doc.text.fill", .indigo)
+                Text("Model names, prices and the engine port live in a settings file. Quit and reopen after editing it.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("Open Settings File") { openSettingsFile() }.controlSize(.small)
+            } }
+        }.font(.system(size: 12))
+    }
+
     var body: some View {
-        let u = s.totals.usage[period], bars = s.totals.series[period], palette = Palette(s.order)
-        let shown = palette.slices(bars.reduce(into: [:]) { $0.merge($1.models, uniquingKeysWith: +) }).filter { $0.value > 0 }
         VStack(alignment: .leading, spacing: 10) {
             header
-            if s.busy || !s.tasks.isEmpty {
+            // Both screens stay laid out, so the panel never changes size mid-animation
+            let progress = pourAt ?? (settingsOpen ? 1 : 0)
+            let drop = Pour(progress: progress, from: pourAt == nil ? pourStart.value : 0, to: pourAt == nil ? (settingsOpen ? 1 : 0) : 1)
+            ZStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 10) { usage }
+                    .mask { Rectangle().padding(-24).overlay { drop.blendMode(.destinationOut) }.compositingGroup() }
+                    .allowsHitTesting(!settingsOpen).accessibilityHidden(settingsOpen)
+                settings.frame(maxHeight: .infinity, alignment: .top).mask { drop }
+                    .allowsHitTesting(settingsOpen).accessibilityHidden(!settingsOpen)
+            }
+            .overlay { drop.fill(.primary.opacity(0.1 * max(0, sin(progress * .pi)))).allowsHitTesting(false) }
+            .animation(still ? nil : .spring(response: 0.55, dampingFraction: 0.82), value: settingsOpen)
+            HStack {
+                Spacer()
+                Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.plain).keyboardShortcut("q")
+            }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 6)
+        }.padding(14).frame(width: 330)
+            .onDisappear { settingsOpen = false }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in window.open = true; grow.replay() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in window.open = false }
+            .onAppear { grow.replay() }
+            .onChange(of: saved) { grow.replay() }
+    }
+
+    @ViewBuilder var usage: some View {
+        let u = s.totals.usage[period], bars = s.totals.series[period], palette = Palette(s.order)
+        let shown = palette.slices(bars.reduce(into: [:]) { $0.merge($1.models, uniquingKeysWith: +) }).filter { $0.value > 0 }
+            if showTasks && (s.busy || !s.tasks.isEmpty) {
                 module { VStack(alignment: .leading, spacing: 5) {
                     title(s.busy ? "Doing Now" : "Waiting for You", s.busy ? "sparkles" : "hand.raised.fill", s.busy ? tint : .orange)
                     if s.tasks.isEmpty { Text("Answering a request").font(.system(size: 13)) }
@@ -446,14 +635,14 @@ struct Panel: View {
                     VStack(alignment: .leading, spacing: 2) { title("Tokens Written", "chart.bar.fill", .blue); big(short(u.output), "", 26) }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text("\(short(u.input)) read").monospacedDigit()
+                        Text("\(short(u.input)) read").monospacedDigit().contentTransition(.numericText()).animation(still ? nil : .snappy(duration: 0.4), value: u.input)
                         Text(u.input > 0 ? "\(Int(u.cached / u.input * 100))% from cache" : "–").monospacedDigit()
                     }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.bottom, 3)
                 }
                 if bars.isEmpty {
                     Text("Counting…").font(.system(size: 11)).foregroundStyle(.secondary)
                 } else {
-                    UsageChart(bars: bars, period: period, palette: palette, money: { money($0, s.money) }, hov: hov).zIndex(1)
+                    UsageChart(bars: bars, period: period, palette: palette, money: { money($0, s.money) }, hov: hov, grow: grow).zIndex(1)
                 }
                 if !shown.isEmpty {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3), alignment: .leading, spacing: 4) {
@@ -461,13 +650,14 @@ struct Panel: View {
                     }.font(.system(size: 10)).foregroundStyle(.secondary)
                 }
             } }.zIndex(1)
-            cost
-            HStack {
-                Toggle("Open at login", isOn: Binding(get: { login.on }, set: { login.set($0) })).toggleStyle(.checkbox).controlSize(.small)
-                Spacer()
-                Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.plain).keyboardShortcut("q")
-            }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 6)
-        }.padding(14).frame(width: 330)
+            if showCost { cost }
+    }
+
+    func openSettingsFile() {
+        let url = URL(fileURLWithPath: supportDir + "/config.json")
+        try? FileManager.default.createDirectory(atPath: supportDir, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: url.path) { try? Data("{\n}\n".utf8).write(to: url) }
+        NSWorkspace.shared.open([url], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: NSWorkspace.OpenConfiguration())
     }
 }
 
@@ -483,6 +673,7 @@ struct LocalumeApp: App {
 
 struct Bar: View {
     @ObservedObject var store: Store
+    @AppStorage("showBarText") var showText = true
     var text: String {
         let s = store.s, m = s.model.split(separator: " ").first.map { String($0.prefix(14)) } ?? ""
         switch s.phase {
@@ -496,7 +687,7 @@ struct Bar: View {
         }
     }
     var body: some View {
-        HStack(spacing: 4) { Image(systemName: store.s.busy ? "waveform" : "cpu"); if !text.isEmpty { Text(text).monospacedDigit() } }
+        HStack(spacing: 4) { Image(systemName: store.s.busy ? "waveform" : "cpu"); if showText && !text.isEmpty { Text(text).monospacedDigit() } }
             .onAppear { store.start() }
     }
 }
@@ -534,7 +725,7 @@ func demo() -> Snap {
             for (n, u) in zip(["today", "7 days", "all"], s.totals.usage) { print(n, Int(u.input), Int(u.cached), Int(u.output), money(u.cost, s.money), compareName, money(u.compare, s.money)) }
             if let path = value("--render") {
                 let dark = !a.contains("--light")
-                let v = Panel(s: s, live: false, hov: Hover(value("--hover").flatMap { Int($0) })).background(dark ? Color(white: 0.13) : Color(white: 0.96)).environment(\.colorScheme, dark ? .dark : .light)
+                let v = Panel(s: s, live: false, hov: Hover(value("--hover").flatMap { Int($0) }), pourAt: value("--pour").flatMap { Double($0) }).background(dark ? Color(white: 0.13) : Color(white: 0.96)).environment(\.colorScheme, dark ? .dark : .light)
                 write(v, to: path, scale: 2)
             }
             return

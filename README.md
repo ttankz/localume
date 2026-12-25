@@ -28,9 +28,13 @@ cd localume
 
 The app is built on your own Mac and signed locally. It appears in the menu bar, not the Dock.
 
+On macOS 26 or later the tabs and switches use Liquid Glass. Animations turn off when Reduce Motion is on.
+
 ## Settings (optional)
 
-Copy [config.example.json](config.example.json) to `~/Library/Application Support/Localume/config.json`, keep only what you need, then quit and reopen the app.
+Click the gear in the panel to choose what is shown, the currency, and whether Localume opens at login.
+
+For model names, prices and the engine port, copy [config.example.json](config.example.json) to `~/Library/Application Support/Localume/config.json`, keep only what you need, then quit and reopen the app.
 
 | Key | Meaning | Default |
 | --- | --- | --- |

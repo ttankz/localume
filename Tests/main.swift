@@ -41,6 +41,15 @@ check(roundTop(91_000), 100_000, "axis top")
 check(barHeights([1_000_000, 10], top: 2_000_000, high: 78)[1], 2, "a tiny slice is still visible")
 check(barHeights([0, 10], top: 20, high: 78)[0], 0, "zero stays zero")
 
+// The blob: rests as one slot, stretches in the middle of a move
+func edges(_ p: Double, _ f: Double, _ t: Double) -> [Double] { let e = blobEdges(p, from: f, to: t); return [e.lo, e.hi] }
+check(edges(0, 0, 1), [0, 1], "blob at start")
+check(edges(1, 0, 1), [1, 2], "blob at end")
+check(edges(0.5, 0, 1), [0.25, 1.75], "leading edge runs ahead")
+check(edges(0.5, 1, 0), [0.25, 1.75], "same stretch going back")
+check(edges(2, 2, 2), [2, 3], "not moving")
+check(edges(1.25, 0, 1), [1.25, 2.25], "a spring overshoot still bounces")
+
 // A query that cannot finish must say so, not hand back part of the answer
 let path = NSTemporaryDirectory() + "localume-test-\(ProcessInfo.processInfo.processIdentifier).sqlite"
 var db: OpaquePointer?

@@ -104,6 +104,15 @@ func barHeights(_ values: [Double], top: Double, high: Double, least: Double = 2
     values.map { $0 > 0 ? max(least, high * $0 / top) : 0 }
 }
 
+/// The two edges of a one-slot pill moving between slots: the front runs ahead and the back catches up.
+func blobEdges(_ position: Double, from: Double, to: Double) -> (lo: Double, hi: Double) {
+    guard from != to else { return (position, position + 1) }
+    let f = (position - from) / (to - from)
+    if f < 0 || f > 1 { return (position, position + 1) }
+    let front = from + (to - from) * (1 - (1 - f) * (1 - f)), back = from + (to - from) * f * f
+    return (min(front, back), max(front, back) + 1)
+}
+
 // MARK: - SQLite
 
 /// All rows of a query, or nil if it could not be read to the end.
