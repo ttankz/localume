@@ -30,6 +30,10 @@ The app is built on your own Mac and signed locally. It appears in the menu bar,
 
 On macOS 26 or later the tabs and switches use Liquid Glass. Animations turn off when Reduce Motion is on.
 
+## Updating
+
+Click the gear, then **Check for Updates**. If there is a newer release, **Update** downloads its source from this repository, builds it on your Mac and restarts Localume. This works if you installed from a `git clone` of the GitHub repository.
+
 ## Settings (optional)
 
 Click the gear in the panel to choose what is shown, the currency, and whether Localume opens at login.
@@ -51,7 +55,7 @@ Costs are estimates based on current list prices.
 
 ## Privacy
 
-Your usage data is read locally and stays on your Mac. The app makes two kinds of outside request, once a day: public model prices from openrouter.ai and an exchange rate from frankfurter.dev. Neither includes anything about you or your usage.
+Your usage data is read locally and stays on your Mac. The app makes two kinds of outside request, once a day: public model prices from openrouter.ai and an exchange rate from frankfurter.dev. Neither includes anything about you or your usage. Pressing **Check for Updates** also contacts github.com.
 
 ## Develop
 
@@ -61,6 +65,13 @@ Your usage data is read locally and stays on your Mac. The app makes two kinds o
 ```
 
 `--demo --render shot.png` draws the panel with made-up data, for screenshots.
+
+### Releasing a new version
+
+1. Raise `VERSION` in `build.sh`, commit and push.
+2. On GitHub, create a release with the tag `v` followed by that number, such as `v1.4`.
+
+Everyone who presses **Check for Updates** is then offered it.
 
 ## Licence
 

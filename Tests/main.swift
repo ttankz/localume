@@ -50,6 +50,17 @@ check(edges(0.5, 1, 0), [0.25, 1.75], "same stretch going back")
 check(edges(2, 2, 2), [2, 3], "not moving")
 check(edges(1.25, 0, 1), [1.25, 2.25], "a spring overshoot still bounces")
 
+// Updates
+check(versionNumber("v1.10"), "1.10", "tag to version")
+check(versionNumber("1.4.2"), "1.4.2", "tag without v")
+check(versionNumber("v2-beta") == nil, true, "only plain versions")
+check(versionNumber("1.0</string>") == nil, true, "a tag can't smuggle text into the app")
+check(isNewer("1.10", than: "1.9"), true, "1.10 is after 1.9")
+check(isNewer("1.3", than: "1.3"), false, "same version")
+check(isNewer("1.2", than: "1.3"), false, "older version")
+check((try? release(from: Data(#"{"tag_name":"v1.4","tarball_url":"https://example.invalid/t"}"#.utf8)))?.version, "1.4", "reads a release")
+check((try? release(from: Data(#"{"message":"Not Found"}"#.utf8))) == nil, true, "no release yet")
+
 // A query that cannot finish must say so, not hand back part of the answer
 let path = NSTemporaryDirectory() + "localume-test-\(ProcessInfo.processInfo.processIdentifier).sqlite"
 var db: OpaquePointer?

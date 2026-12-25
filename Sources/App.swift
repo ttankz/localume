@@ -276,6 +276,46 @@ struct Breathing: ViewModifier {
     }
 }
 
+let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+let repository = Bundle.main.infoDictionary?["LocalumeRepository"] as? String ?? ""
+
+@MainActor final class Updater: ObservableObject {
+    @Published var status = ""
+    @Published var available: Release? = nil
+    @Published var busy = false
+
+    func check() {
+        busy = true; status = "Checking…"; available = nil
+        Task {
+            do {
+                guard let url = URL(string: "https://api.github.com/repos/\(repository)/releases/latest") else { throw UpdateError("Updates aren't set up.") }
+                let latest = try release(from: try await download(url))
+                if isNewer(latest.version, than: appVersion) { available = latest; status = "Version \(latest.version) is available" }
+                else { status = "You have the latest version" }
+            } catch { status = error.localizedDescription }
+            busy = false
+        }
+    }
+
+    func update() {
+        guard let latest = available else { return }
+        busy = true
+        let app = Bundle.main.bundleURL
+        Task.detached {   // building takes a while; keep the panel responsive
+            do {
+                try await install(latest, over: app, repository: repository) { step in Task { @MainActor in self.status = step } }
+                // Start the new copy once this one has gone
+                let relaunch = Process()
+                relaunch.executableURL = URL(fileURLWithPath: "/bin/sh"); relaunch.arguments = ["-c", "sleep 2; /usr/bin/open \"$0\"", app.path]
+                try relaunch.run()
+                await NSApp.terminate(nil)
+            } catch {
+                await MainActor.run { self.status = error.localizedDescription; self.busy = false }
+            }
+        }
+    }
+}
+
 /// Drives the bars rising from the baseline.
 final class Grow: ObservableObject {
     @Published var up: Bool
@@ -474,6 +514,7 @@ struct Panel: View {
     @StateObject var pourStart = From()
     @Environment(\.accessibilityReduceMotion) var still
     @StateObject var grow = Grow(rendering)
+    @StateObject var updater = Updater()
     @StateObject var window = Shown()
     var shown: Bool { window.open }
     var pourAt: Double? = nil   // for screenshots of the transition
@@ -564,6 +605,18 @@ struct Panel: View {
                         ForEach(["GBP", "USD", "EUR", "CAD", "AUD", "CHF", "JPY", "INR"], id: \.self) { Text($0).tag($0) }
                     }.labelsHidden().fixedSize()
                 }
+            } }
+            module { VStack(alignment: .leading, spacing: 6) {
+                title("Updates", "arrow.down.circle.fill", .green)
+                HStack {
+                    Text("Version \(appVersion)")
+                    Spacer()
+                    if updater.busy { ProgressView().controlSize(.small) }
+                    else if let new = updater.available { Button("Update to \(new.version)") { updater.update() }.buttonStyle(.borderedProminent).controlSize(.small) }
+                    else if !repository.isEmpty { Button("Check for Updates") { updater.check() }.controlSize(.small) }
+                }
+                let note = repository.isEmpty ? "Updates work when Localume is installed from its GitHub page." : updater.status
+                if !note.isEmpty { Text(note).font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             } }
             module { VStack(alignment: .leading, spacing: 6) {
                 title("Advanced", "doc.text.fill", .indigo)
