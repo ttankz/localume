@@ -26,7 +26,7 @@ let engine: (url: String, key: String) = {
 enum Phase: String { case off = "Engine off", empty = "No model loaded", idle = "Ready", loading = "Loading model", reading = "Reading", writing = "Writing", working = "Working" }
 
 struct Snap {
-    var model = "", uncensored = false, phase = Phase.off, memory = 0.0, since: Date? = nil, waiting = 0
+    var model = "", engine = "", uncensored = false, phase = Phase.off, memory = 0.0, since: Date? = nil, waiting = 0
     var tasks: [String] = [], speed = 0.0, lastOut = 0.0, firstToken = 0.0
     var totals = Totals(), order: [String] = [], freeRAM = 0, rate = 1.0, money = "USD"
     var busy: Bool { phase == .loading || phase == .reading || phase == .writing || phase == .working }
@@ -45,6 +45,98 @@ func fetch(_ url: String, _ seconds: Double = 2, key: String? = nil) -> [String:
         done.signal()
     }.resume()
     return done.wait(timeout: .now() + seconds + 1) == .success ? out : nil
+}
+
+/// A local page as text, or nil if nothing answers. Quick to give up: most people run only one engine.
+func page(_ url: String, _ seconds: Double = 0.7) -> String? {
+    guard let u = URL(string: url) else { return nil }
+    let done = DispatchSemaphore(value: 0); var out: String?
+    URLSession.shared.dataTask(with: URLRequest(url: u, timeoutInterval: seconds)) { d, r, _ in
+        if let d, (r as? HTTPURLResponse)?.statusCode == 200 { out = String(decoding: d, as: UTF8.self) }
+        done.signal()
+    }.resume()
+    return done.wait(timeout: .now() + seconds + 0.5) == .success ? out : nil
+}
+func parsed(_ text: String?) -> Any? { text.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } }
+
+/// Ollama starts a llama.cpp server on a random port for each model; find those ports.
+func ollamaRunnerPorts() -> [Int] {
+    let p = Process(), pipe = Pipe()
+    p.executableURL = URL(fileURLWithPath: "/bin/ps"); p.arguments = ["-axww", "-o", "args="]; p.standardOutput = pipe
+    guard (try? p.run()) != nil else { return [] }
+    let d = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+    return String(decoding: d, as: UTF8.self).split(separator: "\n")
+        .filter { $0.lowercased().contains("ollama") && $0.contains("llama-server") }
+        .compactMap { pick($0, "--port ([0-9]+)").flatMap { Int($0) } }
+}
+
+/// One of Ollama, llama.cpp or LM Studio, as it looks right now.
+struct Other { var engine: String, model: String, memory = 0.0, phase = Phase.idle, speed = 0.0 }
+
+let historyFile = supportDir + "/history.json"
+
+/// Watches the engines that don't keep their own usage records, and keeps them here.
+final class Others {
+    var history: [Record] = FileManager.default.contents(atPath: historyFile).flatMap { try? JSONDecoder().decode([Record].self, from: $0) } ?? []
+    private var watches: [String: SlotWatch] = [:], totals: [String: [String: Double]] = [:], expires: [String: String] = [:]
+    private var changed = false
+
+    private func record(_ a: Added, _ model: String) { add(a, model: model, at: Date().timeIntervalSince1970, to: &history); changed = true }
+
+    private func watch(_ key: String, _ base: String, _ query: String, _ model: String, counting: Bool) -> SlotWatch? {
+        guard let json = parsed(page(base + "/slots" + query)) else { return nil }
+        var w = watches[key] ?? SlotWatch()
+        let done = w.see(slots(json), at: Date().timeIntervalSince1970)
+        if counting { done.forEach { record($0, model) } }
+        watches[key] = w
+        return w
+    }
+
+    func look() -> [Other] {
+        var out: [Other] = []
+        let ollama = "http://127.0.0.1:\(config.ollamaPort ?? 11434)"
+        if let loaded = ollamaLoaded(parsed(page(ollama + "/api/ps")) as? [String: Any]), let first = loaded.first {
+            var o = Other(engine: "Ollama", model: first.model, memory: first.memory)
+            let ports = ollamaRunnerPorts()
+            var seen = false
+            for port in ports {
+                guard let w = watch("ollama\(port)", "http://127.0.0.1:\(port)", "", first.model, counting: true) else { continue }
+                seen = true
+                if w.busy { o.phase = w.reading ? .reading : .writing }
+                if w.speed > 0 { o.speed = w.speed }
+            }
+            // No slots to look at: the unload time moves while a request is running
+            if !seen, let old = expires[first.model], old != first.expires { o.phase = .working }
+            expires[first.model] = first.expires
+            out.append(o)
+        }
+        for port in config.llamaPort.map({ [$0] }) ?? [8080, 9931] {
+            let base = "http://127.0.0.1:\(port)"
+            guard let found = llamaModels(parsed(page(base + "/v1/models")) as? [String: Any]) else { continue }
+            for id in found.ids {
+                let q = found.router ? "?autoload=false&model=" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id) : ""
+                let key = "llama\(port) \(id)"
+                let m = page(base + "/metrics" + q).map(metrics) ?? [:]
+                // Running totals are exact; the slots are the fallback when metrics are switched off
+                if !m.isEmpty, let old = totals[key], let a = added(from: old, to: m) { record(a, id) }
+                if !m.isEmpty { totals[key] = m }
+                let w = watch(key, base, q, id, counting: m.isEmpty)
+                var o = Other(engine: "llama.cpp", model: id)
+                if let w, w.busy { o.phase = w.reading ? .reading : .writing }
+                o.speed = w?.speed ?? 0
+                out.append(o)
+            }
+        }
+        if let loaded = lmStudioLoaded(parsed(page("http://127.0.0.1:\(config.lmStudioPort ?? 1234)/api/v1/models")) as? [String: Any]), let first = loaded.first {
+            out.append(Other(engine: "LM Studio", model: first.model, memory: first.memory))
+        }
+        if changed {
+            changed = false
+            try? FileManager.default.createDirectory(atPath: supportDir, withIntermediateDirectories: true)
+            try? JSONEncoder().encode(history).write(to: URL(fileURLWithPath: historyFile), options: .atomic)
+        }
+        return out
+    }
 }
 
 func tail(_ path: String, _ bytes: UInt64 = 16000) -> [Substring] {
@@ -69,6 +161,8 @@ let magnitudeUsage = home + "/.magnitude/serving-usage.sqlite"
 final class Collector {
     var prices = Prices(), began: Date?, wasBusy = false, saved = Totals(), order: [String] = []
     var counted = Date.distantPast, tried = Date.distantPast, asked = ""
+    let others = Others()
+    var speeds: [String: Double] = [:]
     init() { if let d = FileManager.default.contents(atPath: priceFile), let p = try? JSONDecoder().decode(Prices.self, from: d) { prices = p } }
 
     var wanted: Set<String> { Set(rules.compactMap(\.price) + [compareID]) }
@@ -94,7 +188,7 @@ final class Collector {
 
     /// nil if a database exists but could not be read, so the last good figures stay on screen.
     func records() -> [Record]? {
-        var all: [Record] = []
+        var all: [Record] = others.history
         for (path, sql) in [
             (omlxUsage, "select timestamp_hour,model_id,prompt_tokens,cached_tokens,completion_tokens,requests,generation_seconds from model_usage_hourly"),
             (magnitudeUsage, "select completed_at/1000,model,ifnull(input,0),ifnull(cached,0),ifnull(output,0),1,ifnull(generation_ms,0)/1000.0 from usage")
@@ -169,6 +263,16 @@ final class Collector {
                     s.lastOut = Double(r[0]) ?? 0; s.speed = s.lastOut / ((Double(r[1]) ?? 1) / 1000); s.firstToken = (Double(r[2]) ?? 0) / 1000
                 }
             }
+        }
+        if magnitude { s.engine = "Magnitude" } else if s.phase != .off { s.engine = "oMLX" }
+        // Ollama, llama.cpp and LM Studio: show a busy one over an idle engine, and a loaded one over nothing
+        let found = others.look()
+        let vacant = s.phase == .off || s.phase == .empty
+        if let o = found.first(where: { $0.phase != .idle && !s.busy }) ?? (vacant ? found.first : nil) {
+            s.phase = o.phase; s.engine = o.engine; id = o.model; s.memory = o.memory / 1_073_741_824; s.waiting = 0
+            if o.speed > 0 { speeds[o.engine] = o.speed }
+            s.speed = speeds[o.engine] ?? 0; s.lastOut = s.speed > 0 ? 1 : 0; s.firstToken = -1
+            magnitude = true   // its oMLX log, if any, is about something else
         }
         // Speed of the last answer, and whether oMLX is still reading the prompt (from its per-model log, if there is one)
         let dir = home + "/.omlx/logs/splash/"
@@ -553,6 +657,7 @@ struct Panel: View {
                     Text(s.phase.rawValue)
                     if s.busy, let b = s.since { if live { Text(b, style: .timer).monospacedDigit() } else { Text("0:12") } }
                     if s.waiting > 0 { Text("· \(s.waiting) waiting") }
+                    if !s.engine.isEmpty { Text("· \(s.engine)") }
                 }.font(.system(size: 12)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
@@ -667,7 +772,7 @@ struct Panel: View {
                 module { VStack(alignment: .leading, spacing: 3) {
                     title("Speed", "bolt.fill", .green)
                     big(s.lastOut > 0 ? String(format: "%.0f", s.speed) : "–", "tokens/s")
-                    Text(s.lastOut > 0 ? "First word " + (s.firstToken < 0.1 ? "under 0.1s" : String(format: "%.1fs", s.firstToken)) : "No answers yet").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Text(s.lastOut > 0 && s.firstToken < 0 ? "Measured while writing" : s.lastOut > 0 ? "First word " + (s.firstToken < 0.1 ? "under 0.1s" : String(format: "%.1fs", s.firstToken)) : "No answers yet").font(.system(size: 10)).foregroundStyle(.secondary)
                 } }
                 module { HStack(spacing: 0) {
                     VStack(alignment: .leading, spacing: 3) {

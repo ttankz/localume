@@ -18,6 +18,9 @@ struct Config: Codable {
     var currency: String? = nil       // ISO code; defaults to your Mac's
     var port: Int? = nil              // oMLX port; defaults to the one oMLX saved
     var magnitudeMemoryGB: Double? = nil
+    var ollamaPort: Int? = nil        // defaults: 11434
+    var llamaPort: Int? = nil         // llama.cpp; 8080 and 9931 are tried
+    var lmStudioPort: Int? = nil      // defaults: 1234
 }
 
 let home = NSHomeDirectory()
@@ -32,7 +35,12 @@ func rule(_ id: String, _ rules: [ModelRule]) -> ModelRule? {
 func modelName(_ id: String, _ rules: [ModelRule]) -> String {
     if id.isEmpty { return "" }
     if let n = rule(id, rules)?.name { return n }
-    var file = id.split(separator: "/").last.map(String.init) ?? id
+    // Ollama's "name:tag"
+    if !id.contains("/"), id.contains(":") {
+        let p = id.split(separator: ":").map(String.init)
+        if p.count == 2 { return p[1] == "latest" ? p[0] : p[0] + " " + p[1] }
+    }
+    var file = id.split(separator: "/").last.map { String($0.split(separator: ":").first ?? $0) } ?? id
     if file.lowercased().hasSuffix(".gguf") { file = String(file.dropLast(5)) }
     let parts = file.split(whereSeparator: { $0 == "-" || $0 == "_" }).map(String.init)
     guard var first = parts.first, !["model", "ggml", "unknown"].contains(first.lowercased()) else { return file }
@@ -51,7 +59,7 @@ func isUncensored(_ id: String, _ rules: [ModelRule]) -> Bool {
 
 struct Usage { var input = 0.0, cached = 0.0, output = 0.0, cost = 0.0, compare = 0.0 }
 struct Bucket { var start = Date(), days = 1, u = Usage(), answers = 0.0, seconds = 0.0, models: [String: Double] = [:] }
-struct Record { var time: Double, model: String, input: Double, cached: Double, output: Double, requests: Double, seconds: Double }
+struct Record: Codable { var time: Double, model: String, input: Double, cached: Double, output: Double, requests: Double, seconds: Double }
 struct Totals {
     var usage = [Usage(), Usage(), Usage()]           // today, 7 days, all
     var series: [[Bucket]] = [[], [], []]

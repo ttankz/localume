@@ -1,6 +1,6 @@
 # Localume
 
-A macOS menu bar app that shows what your local AI is doing: the loaded model, speed, memory, tokens used, and what the same work would have cost online.
+A macOS menu bar app (with a [Windows tray version](windows/README.md)) that shows what your local AI is doing: the loaded model, speed, memory, tokens used, and what the same work would have cost online.
 
 <img src="docs/screenshot.png" width="330" alt="Localume panel, shown with demo data">
 
@@ -10,9 +10,10 @@ A macOS menu bar app that shows what your local AI is doing: the loaded model, s
 | --- | --- |
 | oMLX | Model, status, memory and usage history |
 | Magnitude | Usage history, speed and status |
+| llama.cpp, Ollama, LM Studio | See [Engines](#engines) |
 | Hermes, T3 Code | Optional: titles of the tasks running now |
 
-You need at least one of oMLX or Magnitude. Anything not installed is skipped.
+You need at least one of these engines. Anything not installed is skipped.
 
 Speed and the "Reading" status for oMLX come from per-model logs in `~/.omlx/logs/splash/`. Without those logs they stay blank.
 
@@ -29,6 +30,18 @@ cd localume
 The app is built on your own Mac and signed locally. It appears in the menu bar, not the Dock.
 
 On macOS 26 or later the tabs and switches use Liquid Glass. Animations turn off when Reduce Motion is on.
+
+## Engines
+
+| Engine | Model and state | Speed | Token history |
+|---|---|---|---|
+| oMLX | yes | yes | yes, from its own records |
+| Magnitude | yes | yes | yes, from its own records |
+| llama.cpp server | yes | yes | counted while Localume is open; exact with `--metrics` |
+| Ollama | yes | yes | counted while Localume is open; very short requests can be missed |
+| LM Studio | loaded model only | no | no |
+
+llama.cpp is looked for on ports 8080 and 9931. LM Studio needs its local server switched on. Other ports can be set in the settings file (`llamaPort`, `ollamaPort`, `lmStudioPort`).
 
 ## Updating
 
