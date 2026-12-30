@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/ttankz/localume/releases/latest"><img src="https://img.shields.io/github/v/release/ttankz/localume?label=release&color=4f6bf5" alt="Latest release"></a>
+  <a href="https://github.com/ttankz/localume/actions/workflows/mac.yml"><img src="https://img.shields.io/github/actions/workflow/status/ttankz/localume/mac.yml?branch=main&label=tests" alt="Mac tests"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-4f6bf5?logo=apple&logoColor=white" alt="macOS 14 or later">
   <img src="https://img.shields.io/badge/Windows-early%20version-8a8f98" alt="Windows: early version">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/ttankz/localume?color=4f6bf5" alt="MIT licence"></a>
@@ -14,10 +15,16 @@
   <a href="#supported-engines">Engines</a> ·
   <a href="#settings">Settings</a> ·
   <a href="#privacy">Privacy</a> ·
+  <a href="#questions">Questions</a> ·
   <a href="windows/README.md">Windows</a>
 </p>
 
 Localume is a small, native menu bar app for people who run AI models on their own Mac. Click it to see which model is loaded, how fast it is writing, how much memory it takes, how many tokens you have used, and what the same work would have cost online.
+
+<p align="center">
+  <img src="docs/demo.gif" width="430" alt="Localume in use: token history, hovering for a breakdown, and settings">
+  <br><sub>Shown with sample data.</sub>
+</p>
 
 ## Features
 
@@ -29,33 +36,30 @@ Localume is a small, native menu bar app for people who run AI models on their o
 - **Private:** your usage stays on your Mac, with no account and no tracking
 - **Built-in updates:** a dot on the gear tells you when there is a new version
 
-<table>
-  <tr>
-    <td align="center"><img src="docs/screenshot.png" width="260" alt="Panel showing the model, speed, memory and tokens used today"></td>
-    <td align="center"><img src="docs/breakdown.png" width="260" alt="Hovering over a day shows its tokens by model and type"></td>
-    <td align="center"><img src="docs/settings.png" width="260" alt="Settings screen"></td>
-  </tr>
-  <tr>
-    <td align="center"><b>At a glance</b></td>
-    <td align="center"><b>Hover for detail</b></td>
-    <td align="center"><b>Settings</b></td>
-  </tr>
-</table>
-
-<p align="center"><sub>Shown with sample data.</sub></p>
-
 ## Install
 
-You need macOS 14 or later and Apple's command line tools. Full Xcode is not needed.
+Paste this into Terminal:
 
 ```bash
-xcode-select --install   # skip if you already have them
+curl -fsSL https://raw.githubusercontent.com/ttankz/localume/main/install.sh | bash
+```
+
+It downloads the latest release, builds it on your own Mac, puts it in `~/Applications` and opens it. Look for Localume in the menu bar, not the Dock.
+
+You need macOS 14 or later and Apple's command line tools. If you don't have the tools, run `xcode-select --install` first. Full Xcode is not needed.
+
+<details>
+<summary><b>Prefer to do it by hand?</b></summary>
+
+You can [read the installer](install.sh) first, or skip it:
+
+```bash
 git clone https://github.com/ttankz/localume.git
 cd localume
 ./build.sh install
 ```
 
-This builds the app on your own Mac, puts it in `~/Applications` and opens it. Look for it in the menu bar, not the Dock.
+</details>
 
 **On Windows?** There is an early, simpler [tray version](windows/README.md).
 
@@ -86,7 +90,7 @@ You need at least one. Anything not installed is skipped.
 
 Localume checks for a new version when it opens and then once a day. When there is one, a blue dot appears on the gear: open Settings and press **Update**. It downloads the release from this repository, builds it on your Mac and restarts.
 
-Updates need a copy installed with `git clone`, as above. You can switch the automatic check off in Settings.
+You can switch the automatic check off in Settings. See the [changelog](CHANGELOG.md) for what's new.
 
 ## Settings
 
@@ -126,6 +130,36 @@ Your usage is read on your Mac and stays there. About once a day, Localume fetch
 | github.com | The latest version number (can be switched off) |
 
 None of these requests includes anything about you or your usage.
+
+## Questions
+
+<details>
+<summary><b>It says "Engine off". What do I do?</b></summary>
+
+Start one of the [supported engines](#supported-engines) and load a model. If it is already running, it may be using an unusual port, which you can set in the [settings file](#settings).
+
+</details>
+
+<details>
+<summary><b>Why is my token count so high?</b></summary>
+
+The total includes everything the model read as well as what it wrote. Chat apps and coding agents send the whole conversation again at every step, so reading is usually far larger. Hover over the total to see the split.
+
+</details>
+
+<details>
+<summary><b>Why do I have to build it myself?</b></summary>
+
+macOS warns about downloaded apps that Apple hasn't checked, and that check needs a paid developer account. Building it on your own Mac avoids the warning, and you can read exactly what you are running.
+
+</details>
+
+<details>
+<summary><b>How do I remove it?</b></summary>
+
+Turn off **Open at login** in Settings, quit Localume, then delete `~/Applications/Localume.app` and `~/Library/Application Support/Localume`. The second folder holds your settings and any token history Localume counted itself.
+
+</details>
 
 ## Contributing
 

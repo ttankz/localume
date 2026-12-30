@@ -27,7 +27,7 @@ See [windows/README.md](windows/README.md). GitHub builds and tests it on every 
 
 ## Releasing a new version
 
-1. Raise `VERSION` in `build.sh` and `<Version>` in `windows/Localume/Localume.csproj`, then commit and push.
+1. Raise `VERSION` in `build.sh` and `<Version>` in `windows/Localume/Localume.csproj`, add the changes to `CHANGELOG.md`, then commit and push.
 2. On GitHub, publish a release tagged `v` followed by that number, such as `v1.6`.
 
 Localume then offers the update to everyone, and `Localume.exe` is attached to the release automatically.
