@@ -1,0 +1,26 @@
+name: Bug report
+description: Something isn't working
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: What did you see, and what did you expect? Check screenshots for anything private first.
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: Which app?
+      options: [Mac, Windows]
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Localume version
+      description: On a Mac, it's in Settings under Updates.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Engine
+      placeholder: Ollama, llama.cpp, LM Studio, oMLX or Magnitude
