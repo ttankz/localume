@@ -45,7 +45,7 @@ llama.cpp is looked for on ports 8080 and 9931. LM Studio needs its local server
 
 ## Updating
 
-Click the gear, then **Check for Updates**. If there is a newer release, **Update** downloads its source from this repository, builds it on your Mac and restarts Localume. This works if you installed from a `git clone` of the GitHub repository.
+Localume checks for a new version when it opens and then once a day, and puts a blue dot on the gear when there is one. You can turn this off under **Updates** in Settings, or check yourself: click the gear, then **Check for Updates**. If there is a newer release, **Update** downloads its source from this repository, builds it on your Mac and restarts Localume. This works if you installed from a `git clone` of the GitHub repository.
 
 ## Settings (optional)
 
@@ -68,7 +68,7 @@ Costs are estimates based on current list prices.
 
 ## Privacy
 
-Your usage data is read locally and stays on your Mac. The app makes two kinds of outside request, once a day: public model prices from openrouter.ai and an exchange rate from frankfurter.dev. Neither includes anything about you or your usage. Pressing **Check for Updates** also contacts github.com.
+Your usage data is read locally and stays on your Mac. The app makes three kinds of outside request, about once a day: public model prices from openrouter.ai, an exchange rate from frankfurter.dev, and the latest version number from github.com. None of them includes anything about you or your usage. The version check can be turned off in Settings.
 
 ## Develop
 

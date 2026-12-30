@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 # To release: raise VERSION, commit, then publish a GitHub release tagged v<VERSION>
-VERSION=${LOCALUME_VERSION:-1.4}
+VERSION=${LOCALUME_VERSION:-1.5}
 # Where the Update button looks, "owner/name". Taken from the clone's GitHub address
 REPO=${LOCALUME_REPO:-$(git remote get-url origin 2>/dev/null | sed -nE 's#^(git@github\.com:|(https|ssh)://([^/]*@)?github\.com/)([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/?$#\4#p' || true)}
 REPO=${REPO%.git}

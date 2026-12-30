@@ -1,6 +1,6 @@
 # Localume for Windows
 
-A tray icon that shows what your local AI is doing: grey when nothing is loaded, blue when ready, green while working. Click it for the model, speed, memory and tokens written.
+A tray icon that shows what your local AI is doing: grey when nothing is loaded, blue when ready, green while working. Click it for the model, speed, memory and tokens used (read and written together).
 
 It works with **Ollama**, **llama.cpp server** and **LM Studio** (LM Studio: loaded model only). It is simpler than the Mac app: no cost estimates, task list or settings screen.
 

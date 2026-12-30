@@ -13,6 +13,12 @@ func versionNumber(_ tag: String) -> String? {
 
 func isNewer(_ a: String, than b: String) -> Bool { a.compare(b, options: .numeric) == .orderedDescending }
 
+/// Automatic checks: once when the app opens, then once a day. A clock set back counts as due.
+func checkDue(last: Date?, now: Date) -> Bool {
+    guard let last else { return true }
+    return now < last || now.timeIntervalSince(last) >= 86400
+}
+
 /// Reads GitHub's "latest release" answer.
 func release(from data: Data) throws -> Release {
     let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]

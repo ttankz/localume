@@ -79,6 +79,12 @@ func add(_ a: Added, model: String, at time: Double, to history: inout [Record])
     }
 }
 
+/// oMLX can hand a model to Splash to run. Splash is then started with "--model omlx/<id>-<tag>".
+func servedBySplash(_ id: String, processes: [Substring]) -> Bool {
+    let wanted = "--model omlx/" + NSRegularExpression.escapedPattern(for: id) + "(-[0-9a-f]+)?(:[a-z]+)?( |$)"
+    return !id.isEmpty && processes.contains { $0.lowercased().contains("splash") && $0.range(of: wanted, options: .regularExpression) != nil }
+}
+
 struct Loaded: Equatable { var model: String, memory = 0.0, expires = "" }
 
 /// Ollama's /api/ps, most recently used first.

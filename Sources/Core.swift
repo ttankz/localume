@@ -57,7 +57,10 @@ func isUncensored(_ id: String, _ rules: [ModelRule]) -> Bool {
 
 // MARK: - Usage
 
-struct Usage { var input = 0.0, cached = 0.0, output = 0.0, cost = 0.0, compare = 0.0 }
+struct Usage {
+    var input = 0.0, cached = 0.0, output = 0.0, cost = 0.0, compare = 0.0   // input includes cached
+    var total: Double { input + output }
+}
 struct Bucket { var start = Date(), days = 1, u = Usage(), answers = 0.0, seconds = 0.0, models: [String: Double] = [:] }
 struct Record: Codable { var time: Double, model: String, input: Double, cached: Double, output: Double, requests: Double, seconds: Double }
 struct Totals {
@@ -93,7 +96,7 @@ func aggregate(_ records: [Record], rules: [ModelRule] = [], now: Date = Date(),
         for (n, i) in slots.enumerated() where t.series[n].indices.contains(i) {
             add(&t.series[n][i].u)
             t.series[n][i].answers += r.requests; t.series[n][i].seconds += r.seconds
-            t.series[n][i].models[name, default: 0] += r.output
+            t.series[n][i].models[name, default: 0] += r.input + r.output
         }
     }
     return t

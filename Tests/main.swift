@@ -27,6 +27,7 @@ check(a.usage.map { $0.output }, [10, 30, 70], "today, 7 days, all")
 check(a.usage[0].cached, 100, "cached never exceeds input")
 check(a.series.map { $0.count }, [24, 7, 8], "bar counts")
 for i in 0..<3 { check(a.series[i].reduce(0) { $0 + $1.u.output }, a.usage[i].output, "bars add up to total \(i)") }
+for i in 0..<3 { check(a.series[i].reduce(0) { $0 + $1.models.values.reduce(0, +) }, a.usage[i].total, "coloured slices add up to the total \(i)") }
 check(a.series[0][19].u.output, 10, "today bar lands on its hour")
 check(a.usage[2].cost, 3, "cost sums")
 
@@ -86,6 +87,11 @@ check(llamaModels(object(#"{"data":[{"id":"q","owned_by":"llamacpp"}]}"#))?.ids,
 check(llamaModels(object(#"{"data":[{"id":"q","owned_by":"library"}]}"#)) == nil, true, "something else on the port")
 check(llamaModels(object(#"{"data":[{"id":"a","owned_by":"llamacpp","status":{"value":"unloaded"}},{"id":"b","owned_by":"llamacpp","status":{"value":"loaded"}}]}"#))?.ids, ["b"], "router: loaded ones only")
 
+let ps: [Substring] = ["python3 -m server.server /x --model omlx/model-Q4_K_M-3f5f4460:split --binary /opt/homebrew/bin/splash"]
+check(servedBySplash("model-Q4_K_M", processes: ps), true, "oMLX model running on Splash")
+check(servedBySplash("Qwen4", processes: ps), false, "another model is oMLX's own")
+check(servedBySplash("model-Q4", processes: ps), false, "part of an id doesn't count")
+
 // Updates
 check(versionNumber("v1.10"), "1.10", "tag to version")
 check(versionNumber("1.4.2"), "1.4.2", "tag without v")
@@ -94,6 +100,11 @@ check(versionNumber("1.0</string>") == nil, true, "a tag can't smuggle text into
 check(isNewer("1.10", than: "1.9"), true, "1.10 is after 1.9")
 check(isNewer("1.3", than: "1.3"), false, "same version")
 check(isNewer("1.2", than: "1.3"), false, "older version")
+let noon = Date(timeIntervalSince1970: 1_000_000)
+check(checkDue(last: nil, now: noon), true, "first check")
+check(checkDue(last: noon, now: noon + 3600), false, "not twice in a day")
+check(checkDue(last: noon, now: noon + 86400), true, "a day later")
+check(checkDue(last: noon, now: noon - 60), true, "clock set back")
 check((try? release(from: Data(#"{"tag_name":"v1.4","tarball_url":"https://example.invalid/t"}"#.utf8)))?.version, "1.4", "reads a release")
 check((try? release(from: Data(#"{"message":"Not Found"}"#.utf8))) == nil, true, "no release yet")
 

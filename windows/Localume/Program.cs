@@ -141,9 +141,9 @@ class Panel : Form
         Text(now is { Memory: > 0 } ? $"{now.Memory / 1073741824:0.0} GB" : "–", big, Brushes.White, 180, 94);
 
         var today = DateTime.Today;
-        double Since(DateTime day) => history.Where(r => DateTimeOffset.FromUnixTimeSeconds(r.Time).LocalDateTime >= day).Sum(r => r.Output);
-        var columns = new (string Label, double Value)[] { ("Today", Since(today)), ("7 days", Since(today.AddDays(-6))), ("All", history.Sum(r => r.Output)) };
-        Text("Tokens written", normal, grey, 14, 140);
+        double Since(DateTime day) => history.Where(r => DateTimeOffset.FromUnixTimeSeconds(r.Time).LocalDateTime >= day).Sum(r => r.Input + r.Output);
+        var columns = new (string Label, double Value)[] { ("Today", Since(today)), ("7 days", Since(today.AddDays(-6))), ("All", history.Sum(r => r.Input + r.Output)) };
+        Text("Tokens used", normal, grey, 14, 140);
         for (var i = 0; i < 3; i++)
         {
             Text(Core.Short(columns[i].Value), big, Brushes.White, 14 + i * 106, 160);
@@ -155,7 +155,7 @@ class Panel : Form
         foreach (var r in history)
         {
             var when = DateTimeOffset.FromUnixTimeSeconds(r.Time).LocalDateTime;
-            if (when.Date == today) hours[when.Hour] += r.Output;
+            if (when.Date == today) hours[when.Hour] += r.Input + r.Output;
         }
         var top = Math.Max(1, hours.Max());
         g.FillRectangle(card, 14, 214, 312, 126);

@@ -3,8 +3,10 @@ import AppKit
 import ServiceManagement
 
 let priceFile = supportDir + "/prices.json"
-let config: Config = FileManager.default.contents(atPath: supportDir + "/config.json")
-    .flatMap { try? JSONDecoder().decode(Config.self, from: $0) } ?? Config()
+let configData = FileManager.default.contents(atPath: supportDir + "/config.json")
+let readConfig = configData.flatMap { try? JSONDecoder().decode(Config.self, from: $0) }
+let config = readConfig ?? Config()
+let configBroken = configData != nil && readConfig == nil
 let rules = config.models ?? []
 let compareID = config.compareModel ?? "anthropic/claude-opus-4.8"
 let compareName = config.compareName ?? (config.compareModel == nil ? "Claude Opus 4.8" : compareID.split(separator: "/").last.map(String.init) ?? compareID)
@@ -15,13 +17,13 @@ var currency: String {
     return chosen.isEmpty ? automaticCurrency : chosen
 }
 
-// Where oMLX is listening, from its own settings file
-let engine: (url: String, key: String) = {
+// Where oMLX is listening, from its own settings file. Read each time, as its port can change
+func omlxAddress() -> (url: String, key: String) {
     let saved = FileManager.default.contents(atPath: home + "/.omlx/settings.json").flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
     let port = config.port ?? (saved?["server"] as? [String: Any])?["port"] as? Int ?? 8000
     let key = (saved?["auth"] as? [String: Any])?["api_key"] as? String ?? ""
     return ("http://127.0.0.1:\(port)", key.isEmpty ? "local" : key)
-}()
+}
 
 enum Phase: String { case off = "Engine off", empty = "No model loaded", idle = "Ready", loading = "Loading model", reading = "Reading", writing = "Writing", working = "Working" }
 
@@ -59,13 +61,18 @@ func page(_ url: String, _ seconds: Double = 0.7) -> String? {
 }
 func parsed(_ text: String?) -> Any? { text.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } }
 
-/// Ollama starts a llama.cpp server on a random port for each model; find those ports.
-func ollamaRunnerPorts() -> [Int] {
+/// The command line of everything running.
+func processes() -> [Substring] {
     let p = Process(), pipe = Pipe()
     p.executableURL = URL(fileURLWithPath: "/bin/ps"); p.arguments = ["-axww", "-o", "args="]; p.standardOutput = pipe
     guard (try? p.run()) != nil else { return [] }
     let d = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
     return String(decoding: d, as: UTF8.self).split(separator: "\n")
+}
+
+/// Ollama starts a llama.cpp server on a random port for each model; find those ports.
+func ollamaRunnerPorts() -> [Int] {
+    processes()
         .filter { $0.lowercased().contains("ollama") && $0.contains("llama-server") }
         .compactMap { pick($0, "--port ([0-9]+)").flatMap { Int($0) } }
 }
@@ -77,7 +84,13 @@ let historyFile = supportDir + "/history.json"
 
 /// Watches the engines that don't keep their own usage records, and keeps them here.
 final class Others {
-    var history: [Record] = FileManager.default.contents(atPath: historyFile).flatMap { try? JSONDecoder().decode([Record].self, from: $0) } ?? []
+    var history: [Record] = {
+        guard let data = FileManager.default.contents(atPath: historyFile) else { return [] }
+        if let kept = try? JSONDecoder().decode([Record].self, from: data) { return kept }
+        // Unreadable: put it aside instead of writing over it
+        try? FileManager.default.moveItem(atPath: historyFile, toPath: historyFile + ".damaged-\(Int(Date().timeIntervalSince1970))")
+        return []
+    }()
     private var watches: [String: SlotWatch] = [:], totals: [String: [String: Double]] = [:], expires: [String: String] = [:]
     private var changed = false
 
@@ -162,17 +175,32 @@ final class Collector {
     var prices = Prices(), began: Date?, wasBusy = false, saved = Totals(), order: [String] = []
     var counted = Date.distantPast, tried = Date.distantPast, asked = ""
     let others = Others()
-    var speeds: [String: Double] = [:]
-    init() { if let d = FileManager.default.contents(atPath: priceFile), let p = try? JSONDecoder().decode(Prices.self, from: d) { prices = p } }
+    var speeds: [String: Double] = [:], good: [String: [Record]] = [:]
+    let once: Bool   // one look for --text and --render, so wait for the prices
+    private let lock = NSLock(); private var arrived: Prices?
+    init(once: Bool = false) { self.once = once; if let d = FileManager.default.contents(atPath: priceFile), let p = try? JSONDecoder().decode(Prices.self, from: d) { prices = p } }
 
     var wanted: Set<String> { Set(rules.compactMap(\.price) + [compareID]) }
 
-    func refreshPrices() {   // public price lists, once a day; nothing about you is sent
-        let stale = Date().timeIntervalSince1970 - prices.at > 86400 || prices.currency != currency || !wanted.isSubset(of: Set(prices.list.keys))
-        guard stale, asked != currency || Date().timeIntervalSince(tried) > 1800 else { return }
-        tried = Date(); asked = currency; counted = .distantPast
-        guard let all = fetch("https://openrouter.ai/api/v1/models", 15)?["data"] as? [[String: Any]] else { return }
-        var p = prices
+    /// Public price lists, once a day; nothing about you is sent. Fetched in the background so a slow connection can't freeze the panel.
+    func refreshPrices() {
+        lock.lock(); let new = arrived; arrived = nil; lock.unlock()
+        if let new { prices = new; counted = .distantPast }
+        let money = currency
+        let stale = Date().timeIntervalSince1970 - prices.at > 86400 || prices.currency != money || !wanted.isSubset(of: Set(prices.list.keys))
+        guard stale, asked != money || Date().timeIntervalSince(tried) > 1800 else { return }
+        tried = Date(); asked = money
+        let old = prices, wanted = wanted
+        if once { if let p = Self.download(old, wanted, money) { prices = p }; return }
+        DispatchQueue.global(qos: .utility).async {
+            guard let p = Self.download(old, wanted, money) else { return }
+            self.lock.lock(); self.arrived = p; self.lock.unlock()
+        }
+    }
+
+    static func download(_ old: Prices, _ wanted: Set<String>, _ currency: String) -> Prices? {
+        guard let all = fetch("https://openrouter.ai/api/v1/models", 15)?["data"] as? [[String: Any]] else { return nil }
+        var p = old
         for x in all {
             guard let id = x["id"] as? String, wanted.contains(id), let price = x["pricing"] as? [String: Any] else { continue }
             func v(_ n: String) -> Double? { (price[n] as? String).flatMap(Double.init) }
@@ -181,37 +209,40 @@ final class Collector {
         if currency == "USD" { p.rate = 1; p.currency = "USD" }
         else if let r = (fetch("https://api.frankfurter.dev/v1/latest?base=USD&symbols=\(currency)", 10)?["rates"] as? [String: Any])?[currency] as? Double { p.rate = r; p.currency = currency }
         else { p.rate = 1; p.currency = "USD" }   // no exchange rate: show dollars, not wrong numbers
-        p.at = Date().timeIntervalSince1970; prices = p
+        p.at = Date().timeIntervalSince1970
         try? FileManager.default.createDirectory(atPath: supportDir, withIntermediateDirectories: true)
         try? JSONEncoder().encode(p).write(to: URL(fileURLWithPath: priceFile))
+        return p
     }
 
-    /// nil if a database exists but could not be read, so the last good figures stay on screen.
-    func records() -> [Record]? {
+    /// A database that can't be read keeps its last good figures and never holds up the others.
+    func records() -> [Record] {
         var all: [Record] = others.history
         for (path, sql) in [
             (omlxUsage, "select timestamp_hour,model_id,prompt_tokens,cached_tokens,completion_tokens,requests,generation_seconds from model_usage_hourly"),
             (magnitudeUsage, "select completed_at/1000,model,ifnull(input,0),ifnull(cached,0),ifnull(output,0),1,ifnull(generation_ms,0)/1000.0 from usage")
         ] where FileManager.default.fileExists(atPath: path) {
-            guard let r = rows(path, sql) else { return nil }
-            all += r.compactMap { r in
-                guard r.count == 7, let t = Double(r[0]) else { return nil }
-                let n = { (i: Int) in Double(r[i]) ?? 0 }
-                return Record(time: t, model: r[1], input: n(2), cached: n(3), output: n(4), requests: n(5), seconds: n(6))
+            if let r = rows(path, sql) {
+                good[path] = r.compactMap { r in
+                    guard r.count == 7, let t = Double(r[0]) else { return nil }
+                    let n = { (i: Int) in Double(r[i]) ?? 0 }
+                    return Record(time: t, model: r[1], input: n(2), cached: n(3), output: n(4), requests: n(5), seconds: n(6))
+                }
             }
+            all += good[path] ?? []
         }
         return all
     }
 
     func count() {
-        guard let all = records() else { return }
+        let all = records()
         func cost(_ r: Record, _ id: String?) -> Double? {
             guard let id, let p = prices.list[id] else { return nil }
             let cached = min(r.cached, r.input)
             return ((r.input - cached) * p.i + cached * p.c + r.output * p.o) * prices.rate
         }
         saved = aggregate(all, rules: rules) { (cost($0, rule($0.model, rules)?.price), cost($0, compareID) ?? 0) }
-        // Colours follow all-time output, so a model keeps its colour across Today, 7 Days and All
+        // Colours follow all-time tokens, so a model keeps its colour across Today, 7 Days and All
         var sum: [String: Double] = [:]
         for b in saved.series[2] { sum.merge(b.models, uniquingKeysWith: +) }
         order = sum.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map(\.key)
@@ -238,6 +269,7 @@ final class Collector {
 
     func snap() -> Snap {
         refreshPrices()
+        let engine = omlxAddress()
         var s = Snap(), id = "", magnitude = false
         if let st = fetch(engine.url + "/api/status", key: engine.key), st["loaded_models"] != nil {
             s.phase = .empty
@@ -264,7 +296,7 @@ final class Collector {
                 }
             }
         }
-        if magnitude { s.engine = "Magnitude" } else if s.phase != .off { s.engine = "oMLX" }
+        if magnitude { s.engine = "Magnitude" } else if s.phase != .off { s.engine = servedBySplash(id, processes: processes()) ? "Splash" : "oMLX" }
         // Ollama, llama.cpp and LM Studio: show a busy one over an idle engine, and a loaded one over nothing
         let found = others.look()
         let vacant = s.phase == .off || s.phase == .empty
@@ -307,6 +339,8 @@ final class Collector {
 
 func modified(_ path: String) -> Date { (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date ?? .distantPast }
 
+var panelOpen = false   // set by the panel, read by the loop below
+
 final class Store: ObservableObject {
     @Published var s = Snap()
     let c = Collector(), q = DispatchQueue(label: "localume")
@@ -314,7 +348,7 @@ final class Store: ObservableObject {
     func loop() {
         let n = c.snap()
         DispatchQueue.main.async { self.s = n }
-        q.asyncAfter(deadline: .now() + (n.busy ? 1 : 3)) { self.loop() }
+        q.asyncAfter(deadline: .now() + (n.busy || panelOpen ? 1 : 3)) { self.loop() }
     }
 }
 
@@ -328,7 +362,7 @@ func money(_ v: Double, _ code: String) -> String {
     if v > 0 && v < 0.01 { return "<" + 0.01.formatted(style) }
     return v >= 1000 ? v.formatted(style.precision(.fractionLength(0))) : v.formatted(style)
 }
-func axis(_ n: Double) -> String { n >= 1e6 ? String(format: "%gM", n / 1e6) : n >= 1e3 ? String(format: "%gK", n / 1e3) : n >= 1 ? String(Int(n)) : "0" }
+func axis(_ n: Double) -> String { n >= 1e9 ? String(format: "%gB", n / 1e9) : n >= 1e6 ? String(format: "%gM", n / 1e6) : n >= 1e3 ? String(format: "%gK", n / 1e3) : n >= 1 ? String(Int(n)) : "0" }
 
 final class Hover: ObservableObject { @Published var at: Int?; init(_ h: Int? = nil) { at = h } }
 
@@ -383,17 +417,46 @@ struct Breathing: ViewModifier {
 let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
 let repository = Bundle.main.infoDictionary?["LocalumeRepository"] as? String ?? ""
 
+/// Starts the app again once this copy has gone. Quit straight after calling it.
+func reopen(_ app: URL) throws {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = ["-c", "sleep 2; /usr/bin/open \"$0\"", app.path]
+    try p.run()
+}
+
 @MainActor final class Updater: ObservableObject {
     @Published var status = ""
     @Published var available: Release? = nil
     @Published var busy = false
+    static let shared = Updater()
+    private var last: Date?, timer: Timer?
+
+    private func latest() async throws -> Release {
+        guard let url = URL(string: "https://api.github.com/repos/\(repository)/releases/latest") else { throw UpdateError("Updates aren't set up.") }
+        return try release(from: try await download(url))
+    }
+
+    /// Looks every hour whether the daily check is due, so sleep doesn't put it off by a day.
+    func startDaily() {
+        guard timer == nil, !repository.isEmpty else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in Task { @MainActor in await Updater.shared.quietCheck() } }
+        Task { await quietCheck() }
+    }
+
+    /// Says nothing unless there is a new version. After a failure it tries again within the hour.
+    func quietCheck() async {
+        guard UserDefaults.standard.object(forKey: "autoCheck") as? Bool ?? true, !busy, checkDue(last: last, now: Date()) else { return }
+        guard let new = try? await latest(), !busy else { return }
+        last = Date()
+        if isNewer(new.version, than: appVersion) { available = new; status = "Version \(new.version) is available" }
+    }
 
     func check() {
         busy = true; status = "Checking…"; available = nil
         Task {
             do {
-                guard let url = URL(string: "https://api.github.com/repos/\(repository)/releases/latest") else { throw UpdateError("Updates aren't set up.") }
-                let latest = try release(from: try await download(url))
+                let latest = try await latest()
+                last = Date()
                 if isNewer(latest.version, than: appVersion) { available = latest; status = "Version \(latest.version) is available" }
                 else { status = "You have the latest version" }
             } catch { status = error.localizedDescription }
@@ -408,10 +471,7 @@ let repository = Bundle.main.infoDictionary?["LocalumeRepository"] as? String ??
         Task.detached {   // building takes a while; keep the panel responsive
             do {
                 try await install(latest, over: app, repository: repository) { step in Task { @MainActor in self.status = step } }
-                // Start the new copy once this one has gone
-                let relaunch = Process()
-                relaunch.executableURL = URL(fileURLWithPath: "/bin/sh"); relaunch.arguments = ["-c", "sleep 2; /usr/bin/open \"$0\"", app.path]
-                try relaunch.run()
+                try reopen(app)
                 await NSApp.terminate(nil)
             } catch {
                 await MainActor.run { self.status = error.localizedDescription; self.busy = false }
@@ -506,6 +566,11 @@ struct Pour: Shape {
     }
 }
 
+/// What a token total is made of. The three add up to it.
+func breakdown(_ u: Usage) -> [(String, Double)] {
+    [("Written", u.output), ("Read, new", u.input - u.cached), ("Read from cache", u.cached)]
+}
+
 struct UsageChart: View {
     let bars: [Bucket], period: Int, palette: Palette, money: (Double) -> String
     @ObservedObject var hov: Hover
@@ -529,7 +594,7 @@ struct UsageChart: View {
         }
     }
     var body: some View {
-        let top = roundTop(bars.map(\.u.output).max() ?? 0), gap = period == 1 ? 10.0 : bars.count > 20 ? 3.0 : 5.0
+        let top = roundTop(bars.map(\.u.total).max() ?? 0), gap = period == 1 ? 10.0 : bars.count > 20 ? 3.0 : 5.0
         VStack(spacing: 4) {
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 0) { ForEach(0..<3, id: \.self) { k in
@@ -587,11 +652,11 @@ struct UsageChart: View {
         return VStack(alignment: .leading, spacing: 4) {
             Text(name(i)).font(.system(size: 11, weight: .semibold))
             if x.answers == 0 { Text("Nothing ran").foregroundStyle(.secondary) } else {
-                ForEach(palette.slices(x.models).filter { $0.value > 0 }, id: \.name) { m in line(m.name, short(m.value) + " written", m.color) }
+                ForEach(palette.slices(x.models).filter { $0.value > 0 }, id: \.name) { m in line(m.name, short(m.value), m.color) }
+                Divider()
+                ForEach(breakdown(x.u), id: \.0) { line($0.0, short($0.1)) }
                 Divider()
                 line("Answers", short(x.answers))
-                line("Tokens read", short(x.u.input))
-                line("From cache", x.u.input > 0 ? "\(Int(x.u.cached / x.u.input * 100))%" : "–")
                 if x.seconds > 0 { line("Average speed", String(format: "%.0f t/s", x.u.output / x.seconds)) }
                 if x.u.cost > 0 { line("Same models online", money(x.u.cost)) }
                 line(compareName, money(x.u.compare))
@@ -608,6 +673,7 @@ struct Panel: View {
     @AppStorage("period") var saved = 0
     var live = true
     @StateObject var hov = Hover()
+    @StateObject var overTotal = Hover(CommandLine.arguments.contains("--breakdown") ? 0 : nil)   // is the pointer on the total?
     @StateObject var login = Login()
     @AppStorage("settingsOpen") var settingsOpen = false
     @AppStorage("showTasks") var showTasks = true
@@ -618,7 +684,8 @@ struct Panel: View {
     @StateObject var pourStart = From()
     @Environment(\.accessibilityReduceMotion) var still
     @StateObject var grow = Grow(rendering)
-    @StateObject var updater = Updater()
+    @ObservedObject var updater = Updater.shared
+    @AppStorage("autoCheck") var autoCheck = true
     @StateObject var window = Shown()
     var shown: Bool { window.open }
     var pourAt: Double? = nil   // for screenshots of the transition
@@ -637,6 +704,9 @@ struct Panel: View {
             if !unit.isEmpty { Text(unit).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary) }
         }.lineLimit(1)
     }
+
+    var updateDot: Bool { updater.available != nil && !settingsOpen }
+    var gearLabel: String { settingsOpen ? "Close settings" : updateDot ? "Settings, update available" : "Settings" }
 
     var header: some View {
         HStack(spacing: 10) {
@@ -666,7 +736,9 @@ struct Panel: View {
                 withAnimation(still ? nil : .spring(response: 0.55, dampingFraction: 0.82)) { settingsOpen.toggle() }
             } label: {
                 Image(systemName: settingsOpen ? "xmark" : "gearshape").contentTransition(.symbolEffect(.replace)).font(.system(size: 14)).frame(width: 26, height: 26).contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(settingsOpen ? "Close settings" : "Settings").help(settingsOpen ? "Close settings" : "Settings")
+                    .overlay(alignment: .topTrailing) { if updateDot { Circle().fill(.blue).frame(width: 7, height: 7).offset(x: -2, y: 2).transition(.scale) } }
+                    .animation(still ? nil : .spring(response: 0.35, dampingFraction: 0.6), value: updateDot)
+            }.buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut(",").accessibilityLabel(gearLabel).help(gearLabel)
         }.padding(.horizontal, 4)
     }
 
@@ -721,12 +793,21 @@ struct Panel: View {
                     else if !repository.isEmpty { Button("Check for Updates") { updater.check() }.controlSize(.small) }
                 }
                 let note = repository.isEmpty ? "Updates work when Localume is installed from its GitHub page." : updater.status
+                if !repository.isEmpty {
+                    toggle("Check automatically", Binding(get: { autoCheck }, set: { autoCheck = $0; if $0 { Task { await updater.quietCheck() } } }))
+                }
                 if !note.isEmpty { Text(note).font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             } }
             module { VStack(alignment: .leading, spacing: 6) {
                 title("Advanced", "doc.text.fill", .indigo)
-                Text("Model names, prices and the engine port live in a settings file. Quit and reopen after editing it.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Open Settings File") { openSettingsFile() }.controlSize(.small)
+                Text("Model names, prices and the engine port live in a settings file. Reopen Localume after editing it.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if configBroken {
+                    Text("There's a mistake in the file, so it's being ignored. Look for curly quotes or a missing comma.").font(.system(size: 10)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Button("Open Settings File") { openSettingsFile() }
+                    Button("Reopen Localume") { if (try? reopen(Bundle.main.bundleURL)) != nil { NSApp.terminate(nil) } }
+                }.controlSize(.small)
             } }
         }.font(.system(size: 12))
     }
@@ -752,8 +833,8 @@ struct Panel: View {
             }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 6)
         }.padding(14).frame(width: 330)
             .onDisappear { settingsOpen = false }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in window.open = true; grow.replay() }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in window.open = false }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in window.open = true; panelOpen = true; grow.replay() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in window.open = false; panelOpen = false }
             .onAppear { grow.replay() }
             .onChange(of: saved) { grow.replay() }
     }
@@ -761,6 +842,12 @@ struct Panel: View {
     @ViewBuilder var usage: some View {
         let u = s.totals.usage[period], bars = s.totals.series[period], palette = Palette(s.order)
         let shown = palette.slices(bars.reduce(into: [:]) { $0.merge($1.models, uniquingKeysWith: +) }).filter { $0.value > 0 }
+            if s.phase == .off && !bars.isEmpty && s.totals.usage[2].total == 0 {
+                module { VStack(alignment: .leading, spacing: 5) {
+                    title("Getting Started", "sparkles", .blue)
+                    Text("Start oMLX, Ollama, llama.cpp, LM Studio or Magnitude. Localume finds it by itself.").font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                } }
+            }
             if showTasks && (s.busy || !s.tasks.isEmpty) {
                 module { VStack(alignment: .leading, spacing: 5) {
                     title(s.busy ? "Doing Now" : "Waiting for You", s.busy ? "sparkles" : "hand.raised.fill", s.busy ? tint : .orange)
@@ -789,16 +876,24 @@ struct Panel: View {
             }
             Segments(names: ["Today", "7 Days", "All"], on: Binding(get: { period }, set: { hov.at = nil; saved = $0 }))
             module { VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .bottom) {
-                    VStack(alignment: .leading, spacing: 2) { title("Tokens Written", "chart.bar.fill", .blue); big(short(u.output), "", 26) }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("\(short(u.input)) read").monospacedDigit().contentTransition(.numericText()).animation(still ? nil : .snappy(duration: 0.4), value: u.input)
-                        Text(u.input > 0 ? "\(Int(u.cached / u.input * 100))% from cache" : "–").monospacedDigit()
-                    }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.bottom, 3)
-                }
+                VStack(alignment: .leading, spacing: 2) { title("Tokens Used", "chart.bar.fill", .blue); big(short(u.total), "", 26) }
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    .onHover { overTotal.at = $0 ? 0 : nil }
+                    .overlay(alignment: .topLeading) {
+                        ZStack(alignment: .topLeading) {
+                            if overTotal.at != nil { totalCard(u).transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top))) }
+                        }
+                        .offset(x: -4, y: 56)
+                        .animation(still ? nil : .spring(response: 0.28, dampingFraction: 0.85), value: overTotal.at)
+                        .allowsHitTesting(false)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Tokens used: " + short(u.total) + ". " + breakdown(u).map { $0.0 + " " + short($0.1) }.joined(separator: ", "))
+                    .zIndex(overTotal.at == nil ? 0 : 2)   // above the chart only while its card is open
                 if bars.isEmpty {
                     Text("Counting…").font(.system(size: 11)).foregroundStyle(.secondary)
+                } else if u.total == 0 {   // same height as the chart
+                    Text(["Nothing used yet today", "Nothing used in the last 7 days", "Nothing used yet"][period]).font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity).frame(height: 93)
                 } else {
                     UsageChart(bars: bars, period: period, palette: palette, money: { money($0, s.money) }, hov: hov, grow: grow).zIndex(1)
                 }
@@ -809,6 +904,17 @@ struct Panel: View {
                 }
             } }.zIndex(1)
             if showCost { cost }
+    }
+
+    func totalCard(_ u: Usage) -> some View {
+        VStack(spacing: 4) {
+            ForEach(breakdown(u), id: \.0) { part in
+                HStack { Text(part.0).foregroundStyle(.secondary); Spacer(); Text(short(part.1)).fontWeight(.medium).monospacedDigit() }
+            }
+        }.font(.system(size: 11)).padding(10).frame(width: 190)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
     }
 
     func openSettingsFile() {
@@ -823,7 +929,7 @@ struct Panel: View {
 
 struct LocalumeApp: App {
     @StateObject var store = Store()
-    init() { NSApplication.shared.setActivationPolicy(.accessory) }
+    init() { NSApplication.shared.setActivationPolicy(.accessory); MainActor.assumeIsolated { Updater.shared.startDaily() } }
     var body: some Scene {
         MenuBarExtra { Panel(s: store.s) } label: { Bar(store: store) }.menuBarExtraStyle(.window)
     }
@@ -878,10 +984,11 @@ func demo() -> Snap {
             return
         }
         if a.contains("--text") || a.contains("--render") {   // for bug reports and screenshots
-            let s = a.contains("--demo") ? demo() : Collector().snap()
+            let s = a.contains("--demo") ? demo() : Collector(once: true).snap()
             print("\(s.model) | \(s.phase.rawValue) | \(String(format: "%.1f", s.memory)) GB | \(Int(s.speed)) tok/s | free \(s.freeRAM)%")
             for (n, u) in zip(["today", "7 days", "all"], s.totals.usage) { print(n, Int(u.input), Int(u.cached), Int(u.output), money(u.cost, s.money), compareName, money(u.compare, s.money)) }
             if let path = value("--render") {
+                if a.contains("--update") { Updater.shared.available = Release(version: "9.9", source: URL(fileURLWithPath: "/")); Updater.shared.status = "Version 9.9 is available" }
                 let dark = !a.contains("--light")
                 let v = Panel(s: s, live: false, hov: Hover(value("--hover").flatMap { Int($0) }), pourAt: value("--pour").flatMap { Double($0) }).background(dark ? Color(white: 0.13) : Color(white: 0.96)).environment(\.colorScheme, dark ? .dark : .light)
                 write(v, to: path, scale: 2)
