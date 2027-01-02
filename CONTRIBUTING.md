@@ -1,5 +1,9 @@
 # Contributing
 
+## Where to start
+
+Pick an issue labelled [good first issue](https://github.com/ttankz/localume/labels/good%20first%20issue). Several need no coding, only trying Localume on your own setup. For questions and ideas, use [Discussions](https://github.com/ttankz/localume/discussions).
+
 ## Mac app
 
 ```bash
