@@ -412,7 +412,7 @@ class A(BaseHTTPRequestHandler):
         b = json.dumps(m).encode(); s.send_response(500 if bad else 200); s.send_header('content-length', str(len(b))); s.end_headers(); s.wfile.write(b)
     def do_GET(s):
         n = 8192 if sys.argv[1] == 'small' else 131072
-        b = json.dumps({"models": [{"key": "e", "loaded_instances": []}, {"key": "m", "loaded_instances": [{"id": "m", "config": {"context_length": n}}]}]}).encode()
+        b = json.dumps({"models": [{"key": "e", "loaded_instances": []}, {"key": "m", "name": "m", "context_length": n, "loaded_instances": [{"id": "m", "config": {"context_length": n}}]}]}).encode()
         s.send_response(200); s.send_header('content-length', str(len(b))); s.end_headers(); s.wfile.write(b)
     def log_message(*a): pass
 h = HTTPServer(('127.0.0.1', 0), A); print(h.server_port, flush=True); h.serve_forever()
@@ -442,6 +442,17 @@ for (kind, room) in [("small", ""), ("easy", "131072")] {
     let go = Process(); go.executableURL = URL(fileURLWithPath: "/bin/zsh"); go.arguments = [script]; go.environment = ["TERM": "dumb", "PATH": "/usr/bin:/bin"]; go.standardOutput = FileHandle.nullDevice
     try! go.run(); go.waitUntilExit(); server.terminate()
     check(((try? String(contentsOfFile: out, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines), room, "LM Studio, \(kind) context")
+}
+// Ollama: its context is read after loading, and too little stops it there
+for (kind, room) in [("small", ""), ("easy", "131072|http")] {
+    let server = Process(), said = Pipe(); server.executableURL = URL(fileURLWithPath: "/usr/bin/env"); server.arguments = ["python3", picky, kind]; server.standardOutput = said; try! server.run()
+    let address = "http://127.0.0.1:" + String(decoding: said.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    try! "x".write(toFile: note, atomically: true, encoding: .utf8); try! "".write(toFile: out, atomically: true, encoding: .utf8)
+    try! "#!/bin/sh\necho \"$CLAUDE_CODE_MAX_CONTEXT_TOKENS|$(grep -o http \"$5\" | head -1)\" > '\(out)'".write(toFile: fake, atomically: true, encoding: .utf8)
+    try! startScript(claude: fake, folder: there, model: Stand(engine: "Ollama", id: "m", name: "M", url: address), message: note).write(toFile: script, atomically: true, encoding: .utf8)
+    let go = Process(); go.executableURL = URL(fileURLWithPath: "/bin/zsh"); go.arguments = [script]; go.environment = ["TERM": "dumb", "PATH": "/usr/bin:/bin"]; go.standardOutput = FileHandle.nullDevice
+    try! go.run(); go.waitUntilExit(); server.terminate()
+    check(((try? String(contentsOfFile: out, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines), room, "Ollama, \(kind) context")
 }
 check([note, script].contains { FileManager.default.fileExists(atPath: $0) }, false, "both files are gone")
 try? FileManager.default.removeItem(atPath: desk)
