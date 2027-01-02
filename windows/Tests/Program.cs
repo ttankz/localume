@@ -43,5 +43,15 @@ Check(Core.ModelName("gpt-oss:20b"), "gpt-oss 20b", "Ollama tag");
 Check(Core.ModelName(@"C:\models\qwen.gguf"), "qwen", "Windows path");
 Check(Core.Short(1500), "1.5K", "thousands");
 
+var folder = Directory.CreateTempSubdirectory().FullName;
+var saved = Path.Combine(folder, "history.json");
+Check(Core.LoadHistory(saved).Count, 0, "no history yet");
+File.WriteAllText(saved, """[{"time":3600,"model":"m","output":5}]""");
+Check(Core.LoadHistory(saved)[0].Output, 5, "reads saved history");
+File.WriteAllText(saved, """[{"time":36""");
+Check(Core.LoadHistory(saved).Count, 0, "damaged history starts empty");
+Check(Directory.GetFiles(folder, "history.json.damaged-*").Length, 1, "damaged history is kept");
+Directory.Delete(folder, true);
+
 Console.WriteLine(failed == 0 ? "All tests passed" : $"{failed} failed");
 return failed == 0 ? 0 : 1;

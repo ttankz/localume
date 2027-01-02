@@ -24,7 +24,7 @@ public class Engines
     static readonly HttpClient Http = new(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromMilliseconds(700) };
 
     readonly Settings settings = Load<Settings>(Path.Combine(Folder, "config.json")) ?? new();
-    public List<Record> History { get; } = Load<List<Record>>(HistoryFile) ?? [];
+    public List<Record> History { get; } = Core.LoadHistory(HistoryFile);
     readonly Dictionary<string, SlotWatch> watches = [];
     readonly Dictionary<string, Dictionary<string, double>> totals = [];
     readonly Dictionary<string, string> expires = [];

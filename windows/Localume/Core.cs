@@ -29,6 +29,23 @@ public static class Core
     static IEnumerable<JsonElement> List(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.EnumerateArray() : [];
 
+    /// The saved token history. A damaged file is moved aside, so the next save doesn't wipe it.
+    public static List<Record> LoadHistory(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return [];
+            return JsonSerializer.Deserialize<List<Record>>(File.ReadAllText(path), new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? [];
+        }
+        catch (JsonException)
+        {
+            try { File.Move(path, $"{path}.damaged-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}"); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            return [];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
+
     public static JsonElement? Parse(string? text)
     {
         if (text is null) return null;
