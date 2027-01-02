@@ -8,6 +8,7 @@
 - The welcome window no longer cuts off its first hint.
 - Windows: a damaged token history file is kept aside instead of being overwritten.
 - Continue on this Mac now works when your shell has a proxy set.
+- Continue on this Mac stays on your Mac even if a Claude Code settings file names another server or API key. In 1.6 such a file took priority, so the session could go online.
 
 ## 1.6 (2 January 2027)
 

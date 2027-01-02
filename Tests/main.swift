@@ -383,7 +383,7 @@ check(bestStands([Stand(engine: "", id: "a", name: "", url: "", used: 5), Stand(
 
 // Starting it, with names that need care
 let note = desk + "/the 'note'", script = desk + "/start", out = desk + "/out"
-let fake = desk + "/claude"; try! "#!/bin/sh\n{ pwd; echo \"$ANTHROPIC_BASE_URL|$ANTHROPIC_AUTH_TOKEN|$ANTHROPIC_MODEL|$ANTHROPIC_API_KEY|$CLAUDE_CODE_MAX_CONTEXT_TOKENS|$CLAUDE_CODE_MAX_OUTPUT_TOKENS\"; printf '%s;' \"$@\"; } > '\(out)'".write(toFile: fake, atomically: true, encoding: .utf8)
+let fake = desk + "/claude"; try! "#!/bin/sh\n{ pwd; echo \"$ANTHROPIC_BASE_URL|$ANTHROPIC_AUTH_TOKEN|$ANTHROPIC_MODEL|$ANTHROPIC_API_KEY|$CLAUDE_CODE_MAX_CONTEXT_TOKENS|$CLAUDE_CODE_MAX_OUTPUT_TOKENS\"; printf '%s;' \"$@\"; } > '\(out)'; cp \"$5\" '\(out).mine'".write(toFile: fake, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake)
 try! "say $(whoami) `id` \"it's\"\n$HOME".write(toFile: note, atomically: true, encoding: .utf8)
 try! startScript(claude: fake, folder: there, model: Stand(engine: "", id: "m'$(x)", name: "M", url: "http://u", key: "k'y", context: 100000), message: note).write(toFile: script, atomically: true, encoding: .utf8)
@@ -392,7 +392,15 @@ try! run.run(); run.waitUntilExit()
 let got = ((try? String(contentsOfFile: out, encoding: .utf8)) ?? "").split(separator: "\n", maxSplits: 2).map(String.init)
 check(got.first?.hasSuffix("/it's a project"), true, "in the project")
 check(got.dropFirst().first, "http://u|k'y|m'$(x)||100000|8192", "the local model and nothing of yours")
-check(got.last, "--strict-mcp-config;--permission-mode;default;--model;m'$(x);say $(whoami) `id` \"it's\"\n$HOME;", "the message as it is, and nothing in it is run")
+let args = got.last?.split(separator: ";", maxSplits: 5).map(String.init) ?? []
+check(args.count == 6 ? Array(args[0..<4]) : [], ["--strict-mcp-config", "--permission-mode", "default", "--settings"], "asks before changing anything")
+check(args.last, "--model;m'$(x);say $(whoami) `id` \"it's\"\n$HOME;", "the message as it is, and nothing in it is run")
+// Settings files can name another server or key; these are given to Claude Code to win over them
+func given() -> [String: Any] { (try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: out + ".mine")))) as? [String: Any] ?? [:] }
+let forced = given()["env"] as? [String: String] ?? [:]
+check([forced["ANTHROPIC_BASE_URL"], forced["ANTHROPIC_AUTH_TOKEN"], forced["ANTHROPIC_DEFAULT_HAIKU_MODEL"], forced["ANTHROPIC_API_KEY"], given()["apiKeyHelper"] as? String],
+      ["http://u", "k'y", "m'$(x)", "", ""], "settings files can't send it elsewhere")
+check(args.count == 6 && !FileManager.default.fileExists(atPath: args[4]), true, "its settings, with the key in them, are gone afterwards")
 
 // A server whose model can't take Claude Code's system message in the middle gets it folded into yours, and only then
 let picky = desk + "/picky.py"; try! """
@@ -409,7 +417,7 @@ class A(BaseHTTPRequestHandler):
     def log_message(*a): pass
 h = HTTPServer(('127.0.0.1', 0), A); print(h.server_port, flush=True); h.serve_forever()
 """.write(toFile: picky, atomically: true, encoding: .utf8)
-try! "#!/bin/sh\necho $ANTHROPIC_BASE_URL > '\(out)'\ncurl -s $ANTHROPIC_BASE_URL/v1/messages -d '{\"messages\":[{\"role\":\"user\",\"content\":\"a\"},{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"b\"}]}]}' >> '\(out)'".write(toFile: fake, atomically: true, encoding: .utf8)
+try! "#!/bin/sh\necho $ANTHROPIC_BASE_URL > '\(out)'\ncp \"$5\" '\(out).mine'\ncurl -s $ANTHROPIC_BASE_URL/v1/messages -d '{\"messages\":[{\"role\":\"user\",\"content\":\"a\"},{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"b\"}]}]}' >> '\(out)'".write(toFile: fake, atomically: true, encoding: .utf8)
 for kind in ["picky", "easy"] {
     let server = Process(), said = Pipe(); server.executableURL = URL(fileURLWithPath: "/usr/bin/env"); server.arguments = ["python3", picky, kind]; server.standardOutput = said; try! server.run()
     let address = "http://127.0.0.1:" + String(decoding: said.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -419,6 +427,7 @@ for kind in ["picky", "easy"] {
     try! go.run(); go.waitUntilExit(); server.terminate()
     let lines = ((try? String(contentsOfFile: out, encoding: .utf8)) ?? "").split(separator: "\n", maxSplits: 1).map(String.init)
     check(lines.first == address, kind == "easy", "\(kind): goes straight there only if it can")
+    check((given()["env"] as? [String: String])?["ANTHROPIC_BASE_URL"], lines.first, "\(kind): and its settings say the same")
     let sent = (try? JSONSerialization.jsonObject(with: Data((lines.last ?? "").utf8))) as? [[String: Any]] ?? []
     check(sent.map { $0["role"] as? String ?? "" }, kind == "easy" ? ["user", "system"] : ["user"], "\(kind): what the server gets")
 }

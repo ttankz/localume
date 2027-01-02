@@ -261,22 +261,29 @@ func startScript(claude: String, folder: String, model: Stand, message: String) 
 
         """
     }
-    var run = "exec"
     if model.engine == "llama.cpp" || model.engine == "LM Studio" {
-        run = ""
         room += """
         print -r -- \(quoted("Checking \(model.name)…"))
         ask() { curl -s -m 300 -o /dev/null -w '%{http_code}' "$ANTHROPIC_BASE_URL/v1/messages" -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' -H "x-api-key: $ANTHROPIC_AUTH_TOKEN" -H "authorization: Bearer $ANTHROPIC_AUTH_TOKEN" -d '{"model":"'"$ANTHROPIC_MODEL"'","max_tokens":1,"messages":[{"role":"user","content":"hi"}'"$1"']}' }
         plain=$(ask '')
         \(model.engine == "LM Studio" ? lmStudioRoom : "")if [[ $plain == 200 && "$(ask ',{"role":"system","content":"hi"}')" != 200 ]]; then
           port=$(mktemp); python3 -c \(quoted(relay)) "$ANTHROPIC_BASE_URL" >$port 2>/dev/null &
-          trap "kill $! 2>/dev/null; rm -f $port" EXIT HUP TERM
+          relaypid=$!
           for i in {1..600}; do [[ -s $port ]] && break; sleep 0.1; done
           [[ -s $port ]] && export ANTHROPIC_BASE_URL="http://127.0.0.1:$(<$port)" || print -r -- "The relay didn't start, so the model may not answer."
         fi
 
         """
     }
+    // A settings file of yours or the project's can name another server or key, and would win over what is exported here.
+    // Settings given to Claude Code directly win over those files. They hold the key, so they go in a file only you can read
+    let forced: [String: Any] = ["apiKeyHelper": "", "env": [
+        "ANTHROPIC_BASE_URL": "__URL__", "ANTHROPIC_AUTH_TOKEN": model.key, "ANTHROPIC_API_KEY": "", "ANTHROPIC_CUSTOM_HEADERS": "",
+        "ANTHROPIC_MODEL": model.id, "ANTHROPIC_DEFAULT_OPUS_MODEL": model.id, "ANTHROPIC_DEFAULT_SONNET_MODEL": model.id,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": model.id, "CLAUDE_CODE_SUBAGENT_MODEL": model.id,
+        "CLAUDE_CODE_USE_BEDROCK": "", "CLAUDE_CODE_USE_VERTEX": "", "CLAUDE_CODE_USE_FOUNDRY": "",
+        "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"]]
+    let settings = String(decoding: (try? JSONSerialization.data(withJSONObject: forced, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data(), as: UTF8.self)
     return """
     #!/bin/zsh
     first=$(<\(quoted(message)))
@@ -288,9 +295,14 @@ func startScript(claude: String, folder: String, model: Stand, message: String) 
     export ANTHROPIC_DEFAULT_OPUS_MODEL=\(quoted(model.id)) ANTHROPIC_DEFAULT_SONNET_MODEL=\(quoted(model.id)) ANTHROPIC_DEFAULT_HAIKU_MODEL=\(quoted(model.id)) CLAUDE_CODE_SUBAGENT_MODEL=\(quoted(model.id))
     export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ATTRIBUTION_HEADER=0 CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192 API_TIMEOUT_MS=1800000
     skip=${NO_PROXY:-$no_proxy}; export NO_PROXY="127.0.0.1,localhost${skip:+,$skip}"; export no_proxy=$NO_PROXY   # the engine is on this Mac
-    \(room)clear
+    relaypid= port= mine=
+    trap '[[ -n $relaypid ]] && kill $relaypid 2>/dev/null; rm -f -- $port $mine' EXIT HUP TERM
+    \(room)mine=$(mktemp) || exit 1
+    settings=\(quoted(settings))
+    print -r -- ${settings/__URL__/$ANTHROPIC_BASE_URL} >$mine
+    clear
     print -r -- \(quoted("Claude Code with \(model.name) on this Mac. Your plan isn't used here. The first answer can take a minute."))
-    \(run) \(quoted(claude)) --strict-mcp-config --permission-mode default --model \(quoted(model.id)) "$first"
+    \(quoted(claude)) --strict-mcp-config --permission-mode default --settings "$mine" --model \(quoted(model.id)) "$first"
 
     """
 }
