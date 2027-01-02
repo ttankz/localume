@@ -157,7 +157,7 @@ func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with:
 /// llama.cpp and LM Studio use the model's own chat template, and some, such as Qwen's, reject the system message Claude Code sends
 /// in the middle of a conversation. This passes requests on to the engine with that message folded into yours.
 private let relay = """
-import json, sys, urllib.request, urllib.error
+import json, socketserver, sys, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 def folded(messages):
@@ -207,7 +207,12 @@ class Relay(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-server = ThreadingHTTPServer(("127.0.0.1", 0), Relay)
+class Server(ThreadingHTTPServer):
+    def server_bind(self):   # the usual one looks up this Mac's name, which can take half a minute
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+server = Server(("127.0.0.1", 0), Relay)
 print(server.server_port, flush=True)
 server.serve_forever()
 """
@@ -266,8 +271,8 @@ func startScript(claude: String, folder: String, model: Stand, message: String) 
         \(model.engine == "LM Studio" ? lmStudioRoom : "")if [[ $plain == 200 && "$(ask ',{"role":"system","content":"hi"}')" != 200 ]]; then
           port=$(mktemp); python3 -c \(quoted(relay)) "$ANTHROPIC_BASE_URL" >$port 2>/dev/null &
           trap "kill $! 2>/dev/null; rm -f $port" EXIT HUP TERM
-          for i in {1..100}; do [[ -s $port ]] && break; sleep 0.1; done
-          [[ -s $port ]] && export ANTHROPIC_BASE_URL="http://127.0.0.1:$(<$port)"
+          for i in {1..600}; do [[ -s $port ]] && break; sleep 0.1; done
+          [[ -s $port ]] && export ANTHROPIC_BASE_URL="http://127.0.0.1:$(<$port)" || print -r -- "The relay didn't start, so the model may not answer."
         fi
 
         """
