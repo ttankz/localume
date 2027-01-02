@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.png" alt="Localume: see what your local AI is doing, right from the menu bar">
+  <img src="docs/banner.png" alt="Localume: hit your Claude or Codex limit? Keep working on your Mac">
 </p>
 
 <p align="center">
@@ -19,22 +19,43 @@
   <a href="windows/README.md">Windows</a>
 </p>
 
-Localume is a small, native menu bar app for people who run AI models on their own Mac. Click it to see which model is loaded, how fast it is writing, how much memory it takes, how many tokens you have used, and what the same work would have cost online.
+**Hit your Claude Code or Codex limit? Keep working.** When your plan is about to run out, Localume opens your project on an AI model that runs on your own Mac, with a short summary of where you were.
+
+It is a small, native menu bar app. Click it to see how much of your Claude Code and Codex limits is left, which model is loaded, how fast it is writing, and how many tokens you have used. It also works out what running AI on your own Mac has saved you.
 
 <p align="center">
-  <img src="docs/demo.gif" width="430" alt="Localume in use: token history, hovering for a breakdown, and settings">
+  <a href="#continue-on-this-mac"><img src="docs/demo.gif" width="100%" alt="Claude Code reaches 92% of its limit. One click on Continue on this Mac opens the project in Claude Code on a local model, which reads the code and says what is left to do."></a>
   <br><sub>Shown with sample data.</sub>
 </p>
 
 ## Features
 
+- **Continue on this Mac:** when Claude Code or Codex is about to run out, one button carries on with your local model
+- **Forecast:** when a limit runs out at your current pace
+- **Money saved:** what the same work would have cost online, counting up as your model writes
 - **Live status:** loading, reading, writing or ready, with the speed in tokens per second
 - **Token history:** today, the last 7 days and all time, split by model
 - **Full breakdown:** hover to see what was written, newly read and read from cache
-- **Cost if online:** what your usage would have cost at public API prices
+- **Local and cloud:** flick between models on your Mac and your Codex and Claude Code use, or hover for the two combined
+- **Plan limits:** how much of your Claude Code and Codex allowance is used, and when it resets, on the Cloud side
+- **Details window:** an activity calendar, the cost of each model and project, and export to a spreadsheet
+- **Share card:** a picture of your month in AI, ready to post
+- **Notifications, if you want them:** a plan limit is close, or a long local job has finished
+- **Free up memory:** unload a model with one click
 - **Several engines:** finds them by itself, with nothing to set up in most cases
 - **Private:** your usage stays on your Mac, with no account and no tracking
 - **Built-in updates:** a dot on the gear tells you when there is a new version
+
+<p align="center">
+  <a href="#install">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/ad-still.jpg">
+      <source type="image/avif" srcset="docs/ad.avif">
+      <img src="docs/ad-still.jpg" width="100%" alt="Is your local AI thinking, or is it stuck? Localume shows its speed, memory, tokens, plan limits and how much money you have saved, right from the menu bar.">
+    </picture>
+  </a>
+  <br><sub>Shown with sample data.</sub>
+</p>
 
 ## Install
 
@@ -86,6 +107,49 @@ You need at least one. Anything not installed is skipped.
 
 </details>
 
+## Codex and Claude Code
+
+If you use either, a **Local / Cloud** switch appears above the chart. There is nothing to connect: Localume reads the token counts both tools already save on your Mac.
+
+- Hover over the total to see local, cloud and combined.
+- **Plan limits:** both appear by themselves. Codex writes its limits in its logs. For Claude Code, Localume runs `claude -p /usage` in the background, at most every three minutes while the panel is open. Claude Code then checks with Anthropic, as it does when you type `/usage`. This uses no tokens, and Localume never sees your login. It reads only the saved limits from `~/.claude.json`. Switching off **Codex and Claude Code** in Settings stops it.
+- **Forecast:** a limit that won't last until its reset shows when it runs out at your current pace. It is an estimate.
+- **Projects** are named after the folder you worked in.
+- Costs are what the same tokens would be at public API prices, not your subscription bill.
+- It counts use on this Mac only, not the websites, phone apps or your other computers.
+- Claude Code deletes old logs, so Localume keeps its own totals from the day you first open it.
+- Local models you run through either tool stay out of the cloud total.
+
+You can switch this off in Settings.
+
+## Continue on this Mac
+
+When a plan is nearly used up, or will be within 45 minutes, a **Continue on this Mac** button appears. It opens your project in Claude Code, in a new Terminal window, running on your local model. You can also press **Use my Mac** beside Plan Limits at any time.
+
+- You need [Claude Code](https://code.claude.com/docs) and a model in oMLX, Ollama, llama.cpp or LM Studio with at least 64K tokens of context. For Ollama, you may need to raise the context length in its settings. Magnitude isn't supported.
+- It starts a new session, whether you came from Claude Code or Codex. The model gets a short summary: your last requests, the last answers and where to look. That text goes only to the engine on your Mac, and its file is deleted as soon as it has been read.
+- It asks before changing anything, and connected tools (MCP servers) are off to save space.
+- Your Claude Code settings and login stay as they are. Only that one window uses the local model.
+- Local models are usually slower and weaker than the online ones, so check their work.
+- When your limit resets, a notification tells you that you can switch back.
+
+## API equivalent
+
+Online models are priced as themselves. A local model is priced as the most expensive frontier model, older flagships included, that it realistically performs like. Open **Details** to see each model. Savings don't count the electricity your Mac used.
+
+| Local model | Score | Priced as | Score |
+| --- | :---: | --- | :---: |
+| Qwen 4 35B | 21% | Claude Opus 4.8 | 22–24% |
+| Muse Glimmer 1.5 | 35% | Claude Opus 4.8 | 22–24% |
+| DeepSeek V4.1 Flash 1214 | 57% | Claude Fable 5.1 | 57% |
+| DeepSeek V4.1 Flash, earlier versions | 39% | Claude Opus 4.8 | 22–24% |
+| gpt-oss 20B | 905 | GPT-4o | 875 |
+| Gemma 4, Qwen 3.5 9B, Devstral Small 2 | – | GPT-4o | Estimate |
+
+Percentages are [Terminal-Bench 4.1](https://benchmarklist.com/benchmarks/terminal_bench_4_1/), a coding test, and gpt-oss uses Design Arena website ratings; both checked on 1 January 2027. Test setups differ slightly, and one test is not the whole picture: Opus 4.8 is still ahead of Qwen 4 in some others.
+
+Scores are for the original models at high effort, so a compressed or modified copy may do worse. Any other local model uses its own online price if you set one. To choose a different match, open **Your Models** from Settings.
+
 ## Updating
 
 Localume checks for a new version when it opens and then once a day. When there is one, a blue dot appears on the gear: open Settings and press **Update**. It downloads the release from this repository, builds it on your Mac and restarts.
@@ -94,20 +158,21 @@ You can switch the automatic check off in Settings. See the [changelog](CHANGELO
 
 ## Settings
 
-Click the gear to choose what is shown, the currency, and whether Localume opens at login.
+Click the gear to choose what the panel and menu bar show, notifications, the currency, and whether Localume opens at login. **Your Models** is where you rename a model or change what it is compared with.
 
 <details>
 <summary><b>Settings file: model names, prices and ports</b></summary>
 
-In Settings, press **Open Settings File**, copy what you need from [config.example.json](config.example.json), then press **Reopen Localume**.
+In Settings, press **Open Settings File**, then copy what you need from [config.example.json](config.example.json). Changes apply when you save.
 
 | Key | Meaning | Default |
 | --- | --- | --- |
 | `models[].match` | Part of a model id | |
 | `models[].name` | Name to show | Worked out from the id |
-| `models[].price` | [OpenRouter](https://openrouter.ai/models) id, used for "Same models" cost | None |
+| `models[].price` | The model's own [OpenRouter](https://openrouter.ai/models) id. Also helps match a file with an unclear name | None |
+| `models[].equivalent` | OpenRouter id of the model to price it as | See [above](#api-equivalent) |
 | `models[].uncensored` | Show the red badge | If the id says so |
-| `compareModel`, `compareName` | Model to compare cost against | Claude Opus 4.8 |
+| `compareModel` | OpenRouter id to price a local model as when it has no match | None |
 | `currency` | ISO code such as `GBP` | Your Mac's currency |
 | `port` | oMLX port | Read from `~/.omlx/settings.json` |
 | `ollamaPort` | Ollama port | 11434 |
@@ -121,7 +186,7 @@ Costs are estimates based on current list prices.
 
 ## Privacy
 
-Your usage is read on your Mac and stays there. About once a day, Localume fetches three public things:
+Your usage is read on your Mac and stays there. Codex and Claude Code logs also contain your conversations; Localume saves only times, model names, project folder names, token counts and its place in each log. Only **Continue on this Mac** uses the conversation itself, and only to write its short summary. The share card never includes project names. About once a day, Localume fetches three public things:
 
 | From | What |
 | --- | --- |
@@ -129,7 +194,7 @@ Your usage is read on your Mac and stays there. About once a day, Localume fetch
 | frankfurter.dev | An exchange rate, unless you use US dollars |
 | github.com | The latest version number (can be switched off) |
 
-None of these requests includes anything about you or your usage.
+None of these requests includes anything about you or your usage. If you use Claude Code, Localume also has it look up its own limits, as described under [Codex and Claude Code](#codex-and-claude-code).
 
 ## Questions
 

@@ -85,7 +85,7 @@ func servedBySplash(_ id: String, processes: [Substring]) -> Bool {
     return !id.isEmpty && processes.contains { $0.lowercased().contains("splash") && $0.range(of: wanted, options: .regularExpression) != nil }
 }
 
-struct Loaded: Equatable { var model: String, memory = 0.0, expires = "" }
+struct Loaded: Equatable { var model: String, memory = 0.0, expires = "", instance = "" }
 
 /// Ollama's /api/ps, most recently used first.
 func ollamaLoaded(_ json: [String: Any]?) -> [Loaded]? {
@@ -97,7 +97,7 @@ func ollamaLoaded(_ json: [String: Any]?) -> [Loaded]? {
 /// LM Studio's /api/v1/models. Models with nothing in "loaded_instances" are only on disk.
 func lmStudioLoaded(_ json: [String: Any]?) -> [Loaded]? {
     (json?["models"] as? [[String: Any]])?.filter { !(($0["loaded_instances"] as? [Any]) ?? []).isEmpty && $0["type"] as? String != "embedding" }
-        .map { Loaded(model: $0["key"] as? String ?? "", memory: ($0["size_bytes"] as? NSNumber)?.doubleValue ?? 0) }
+        .map { Loaded(model: $0["key"] as? String ?? "", memory: ($0["size_bytes"] as? NSNumber)?.doubleValue ?? 0, instance: ($0["loaded_instances"] as? [[String: Any]])?.first?["id"] as? String ?? "") }
 }
 
 /// The models a llama.cpp server is running. nil if the answer is from something else on that port.

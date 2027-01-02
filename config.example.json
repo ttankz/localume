@@ -1,11 +1,9 @@
 {
   "currency": "EUR",
   "port": 8000,
-  "compareModel": "anthropic/claude-opus-4.8",
-  "compareName": "Claude Opus 4.8",
   "magnitudeMemoryGB": 45,
   "models": [
-    { "match": "qwen4", "name": "Qwen 4", "price": "qwen/qwen4-35b-a3b" },
+    { "match": "qwen4", "name": "Qwen 4", "price": "qwen/qwen4-35b-a3b", "equivalent": "anthropic/claude-opus-4.8" },
     { "match": "my-finetune", "name": "My Finetune", "uncensored": true }
   ]
 }
