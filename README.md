@@ -129,6 +129,7 @@ When a plan is nearly used up, or will be within 45 minutes, a **Continue on thi
 - You need [Claude Code](https://code.claude.com/docs) and a model in oMLX, Ollama, llama.cpp or LM Studio with at least 64K tokens of context. For Ollama, you may need to raise the context length in its settings. Magnitude isn't supported.
 - It starts a new session, whether you came from Claude Code or Codex. The model gets a short summary: your last requests, the last answers and where to look. That text goes only to the engine on your Mac, and its file is deleted as soon as it has been read.
 - It asks before changing anything, and connected tools (MCP servers) are off to save space.
+- Some models on llama.cpp and LM Studio, such as Qwen, reject one of Claude Code's messages. Localume then runs a small relay on your Mac that rearranges it, until you close the session. (In the next release; 1.6 doesn't have it yet.)
 - Your Claude Code settings and login stay as they are. Only that one window uses the local model.
 - Local models are usually slower and weaker than the online ones, so check their work.
 - When your limit resets, a notification tells you that you can switch back.
