@@ -154,11 +154,70 @@ func lmStudioStands(_ json: [String: Any]?, url: String) -> [Stand] {
 
 func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
+/// llama.cpp and LM Studio use the model's own chat template, and some, such as Qwen's, reject the system message Claude Code sends
+/// in the middle of a conversation. This passes requests on to the engine with that message folded into yours.
+private let relay = """
+import json, sys, urllib.request, urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+def folded(messages):
+    out = []
+    for m in messages:
+        if m.get("role") != "system":
+            out.append(m)
+            continue
+        c = m.get("content")
+        add = [{"type": "text", "text": c}] if isinstance(c, str) else list(c or [])
+        if out and out[-1].get("role") == "user":
+            old = out[-1].get("content")
+            old = [{"type": "text", "text": old}] if isinstance(old, str) else list(old or [])
+            out[-1] = dict(out[-1], content=old + add)
+        else:
+            out.append({"role": "user", "content": add})
+    return out
+
+class Relay(BaseHTTPRequestHandler):
+    def pass_on(self):
+        body = self.rfile.read(int(self.headers.get("content-length") or 0)) or None
+        try:
+            data = json.loads(body)
+            data["messages"] = folded(data["messages"])
+            body = json.dumps(data).encode()
+        except Exception:
+            pass
+        head = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "content-length", "accept-encoding", "connection")}
+        try:
+            r = urllib.request.urlopen(urllib.request.Request(sys.argv[1] + self.path, body, head, method=self.command), timeout=1800)
+        except urllib.error.HTTPError as e:
+            r = e
+        self.send_response(r.getcode())
+        for k, v in r.headers.items():
+            if k.lower() not in ("transfer-encoding", "connection", "content-length", "server", "date"):
+                self.send_header(k, v)
+        self.end_headers()
+        while True:
+            part = r.read1(65536)
+            if not part:
+                break
+            self.wfile.write(part)
+            self.wfile.flush()
+
+    do_GET = do_POST = do_HEAD = pass_on
+
+    def log_message(self, *a):
+        pass
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Relay)
+print(server.server_port, flush=True)
+server.serve_forever()
+"""
+
 /// Opens Claude Code in the project with the local model. Only this one session: nothing in Claude Code's settings changes.
 /// It asks before it does anything, whatever your usual mode: a smaller model shouldn't judge that by itself. Connected tools stay off, as their descriptions alone could fill it up.
 /// The script and the message delete themselves as soon as they have been read.
 func startScript(claude: String, folder: String, model: Stand, message: String) -> String {
-    var room = model.context.map { "export CLAUDE_CODE_AUTO_COMPACT_WINDOW=\(Int($0 * 0.85))\n" } ?? ""
+    // Claude Code assumes far more room than these models have unless told. Shorter answers leave more of it for your project.
+    var room = model.context.map { "export CLAUDE_CODE_MAX_CONTEXT_TOKENS=\(Int($0))\n" } ?? ""
     // Ollama loads a model again with its usual context when Claude Code comes along, so what it says before that doesn't count
     if model.engine == "Ollama" {
         room = """
@@ -174,7 +233,22 @@ func startScript(claude: String, folder: String, model: Stand, message: String) 
             print -r -- "Raise the context length in Ollama's settings, then try again from Localume."
             exit 1
           fi
-          export CLAUDE_CODE_AUTO_COMPACT_WINDOW=$((room * 85 / 100))
+          export CLAUDE_CODE_MAX_CONTEXT_TOKENS=$room
+        fi
+
+        """
+    }
+    var run = "exec"
+    if model.engine == "llama.cpp" || model.engine == "LM Studio" {
+        run = ""
+        room += """
+        print -r -- \(quoted("Checking \(model.name)…"))
+        ask() { curl -s -m 300 -o /dev/null -w '%{http_code}' "$ANTHROPIC_BASE_URL/v1/messages" -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' -H "x-api-key: $ANTHROPIC_AUTH_TOKEN" -H "authorization: Bearer $ANTHROPIC_AUTH_TOKEN" -d '{"model":"'"$ANTHROPIC_MODEL"'","max_tokens":1,"messages":[{"role":"user","content":"hi"}'"$1"']}' }
+        if [[ "$(ask '')" == 200 && "$(ask ',{"role":"system","content":"hi"}')" != 200 ]]; then
+          port=$(mktemp); python3 -c \(quoted(relay)) "$ANTHROPIC_BASE_URL" >$port 2>/dev/null &
+          trap "kill $! 2>/dev/null; rm -f $port" EXIT HUP TERM
+          for i in {1..100}; do [[ -s $port ]] && break; sleep 0.1; done
+          [[ -s $port ]] && export ANTHROPIC_BASE_URL="http://127.0.0.1:$(<$port)"
         fi
 
         """
@@ -188,10 +262,10 @@ func startScript(claude: String, folder: String, model: Stand, message: String) 
     export PATH=\(quoted((claude as NSString).deletingLastPathComponent)):/opt/homebrew/bin:/usr/local/bin:$PATH
     export ANTHROPIC_BASE_URL=\(quoted(model.url)) ANTHROPIC_AUTH_TOKEN=\(quoted(model.key)) ANTHROPIC_MODEL=\(quoted(model.id))
     export ANTHROPIC_DEFAULT_OPUS_MODEL=\(quoted(model.id)) ANTHROPIC_DEFAULT_SONNET_MODEL=\(quoted(model.id)) ANTHROPIC_DEFAULT_HAIKU_MODEL=\(quoted(model.id)) CLAUDE_CODE_SUBAGENT_MODEL=\(quoted(model.id))
-    export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ATTRIBUTION_HEADER=0 API_TIMEOUT_MS=1800000
+    export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ATTRIBUTION_HEADER=0 CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192 API_TIMEOUT_MS=1800000
     \(room)clear
     print -r -- \(quoted("Claude Code with \(model.name) on this Mac. Your plan isn't used here. The first answer can take a minute."))
-    exec \(quoted(claude)) --strict-mcp-config --permission-mode default --model \(quoted(model.id)) "$first"
+    \(run) \(quoted(claude)) --strict-mcp-config --permission-mode default --model \(quoted(model.id)) "$first"
 
     """
 }

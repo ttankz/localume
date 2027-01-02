@@ -383,7 +383,7 @@ check(bestStands([Stand(engine: "", id: "a", name: "", url: "", used: 5), Stand(
 
 // Starting it, with names that need care
 let note = desk + "/the 'note'", script = desk + "/start", out = desk + "/out"
-let fake = desk + "/claude"; try! "#!/bin/sh\n{ pwd; echo \"$ANTHROPIC_BASE_URL|$ANTHROPIC_AUTH_TOKEN|$ANTHROPIC_MODEL|$ANTHROPIC_API_KEY|$CLAUDE_CODE_AUTO_COMPACT_WINDOW\"; printf '%s;' \"$@\"; } > '\(out)'".write(toFile: fake, atomically: true, encoding: .utf8)
+let fake = desk + "/claude"; try! "#!/bin/sh\n{ pwd; echo \"$ANTHROPIC_BASE_URL|$ANTHROPIC_AUTH_TOKEN|$ANTHROPIC_MODEL|$ANTHROPIC_API_KEY|$CLAUDE_CODE_MAX_CONTEXT_TOKENS|$CLAUDE_CODE_MAX_OUTPUT_TOKENS\"; printf '%s;' \"$@\"; } > '\(out)'".write(toFile: fake, atomically: true, encoding: .utf8)
 try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake)
 try! "say $(whoami) `id` \"it's\"\n$HOME".write(toFile: note, atomically: true, encoding: .utf8)
 try! startScript(claude: fake, folder: there, model: Stand(engine: "", id: "m'$(x)", name: "M", url: "http://u", key: "k'y", context: 100000), message: note).write(toFile: script, atomically: true, encoding: .utf8)
@@ -391,8 +391,33 @@ let run = Process(); run.executableURL = URL(fileURLWithPath: "/bin/zsh"); run.a
 try! run.run(); run.waitUntilExit()
 let got = ((try? String(contentsOfFile: out, encoding: .utf8)) ?? "").split(separator: "\n", maxSplits: 2).map(String.init)
 check(got.first?.hasSuffix("/it's a project"), true, "in the project")
-check(got.dropFirst().first, "http://u|k'y|m'$(x)||85000", "the local model and nothing of yours")
+check(got.dropFirst().first, "http://u|k'y|m'$(x)||100000|8192", "the local model and nothing of yours")
 check(got.last, "--strict-mcp-config;--permission-mode;default;--model;m'$(x);say $(whoami) `id` \"it's\"\n$HOME;", "the message as it is, and nothing in it is run")
+
+// A server whose model can't take Claude Code's system message in the middle gets it folded into yours, and only then
+let picky = desk + "/picky.py"; try! """
+from http.server import *; import json, sys
+class A(BaseHTTPRequestHandler):
+    def do_POST(s):
+        m = json.loads(s.rfile.read(int(s.headers['content-length'])))['messages']
+        bad = sys.argv[1] == 'picky' and any(x['role'] == 'system' for x in m)
+        b = json.dumps(m).encode(); s.send_response(500 if bad else 200); s.send_header('content-length', str(len(b))); s.end_headers(); s.wfile.write(b)
+    def log_message(*a): pass
+h = HTTPServer(('127.0.0.1', 0), A); print(h.server_port, flush=True); h.serve_forever()
+""".write(toFile: picky, atomically: true, encoding: .utf8)
+try! "#!/bin/sh\necho $ANTHROPIC_BASE_URL > '\(out)'\ncurl -s $ANTHROPIC_BASE_URL/v1/messages -d '{\"messages\":[{\"role\":\"user\",\"content\":\"a\"},{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"b\"}]}]}' >> '\(out)'".write(toFile: fake, atomically: true, encoding: .utf8)
+for kind in ["picky", "easy"] {
+    let server = Process(), said = Pipe(); server.executableURL = URL(fileURLWithPath: "/usr/bin/env"); server.arguments = ["python3", picky, kind]; server.standardOutput = said; try! server.run()
+    let address = "http://127.0.0.1:" + String(decoding: said.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    try! "x".write(toFile: note, atomically: true, encoding: .utf8)
+    try! startScript(claude: fake, folder: there, model: Stand(engine: "llama.cpp", id: "m", name: "M", url: address, context: 65536), message: note).write(toFile: script, atomically: true, encoding: .utf8)
+    let go = Process(); go.executableURL = URL(fileURLWithPath: "/bin/zsh"); go.arguments = [script]; go.environment = ["TERM": "dumb", "PATH": "/usr/bin:/bin"]; go.standardOutput = FileHandle.nullDevice
+    try! go.run(); go.waitUntilExit(); server.terminate()
+    let lines = ((try? String(contentsOfFile: out, encoding: .utf8)) ?? "").split(separator: "\n", maxSplits: 1).map(String.init)
+    check(lines.first == address, kind == "easy", "\(kind): goes straight there only if it can")
+    let sent = (try? JSONSerialization.jsonObject(with: Data((lines.last ?? "").utf8))) as? [[String: Any]] ?? []
+    check(sent.map { $0["role"] as? String ?? "" }, kind == "easy" ? ["user", "system"] : ["user"], "\(kind): what the server gets")
+}
 check([note, script].contains { FileManager.default.fileExists(atPath: $0) }, false, "both files are gone")
 try? FileManager.default.removeItem(atPath: desk)
 
