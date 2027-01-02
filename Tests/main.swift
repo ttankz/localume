@@ -415,7 +415,7 @@ for kind in ["picky", "easy"] {
     let address = "http://127.0.0.1:" + String(decoding: said.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     try! "x".write(toFile: note, atomically: true, encoding: .utf8)
     try! startScript(claude: fake, folder: there, model: Stand(engine: "llama.cpp", id: "m", name: "M", url: address, context: 65536), message: note).write(toFile: script, atomically: true, encoding: .utf8)
-    let go = Process(); go.executableURL = URL(fileURLWithPath: "/bin/zsh"); go.arguments = [script]; go.environment = ["TERM": "dumb", "PATH": "/usr/bin:/bin"]; go.standardOutput = FileHandle.nullDevice
+    let go = Process(); go.executableURL = URL(fileURLWithPath: "/bin/zsh"); go.arguments = [script]; go.environment = ["TERM": "dumb", "PATH": "/usr/bin:/bin", "http_proxy": "http://127.0.0.1:1", "HTTP_PROXY": "http://127.0.0.1:1"]; go.standardOutput = FileHandle.nullDevice   // a proxy must not get in the way
     try! go.run(); go.waitUntilExit(); server.terminate()
     let lines = ((try? String(contentsOfFile: out, encoding: .utf8)) ?? "").split(separator: "\n", maxSplits: 1).map(String.init)
     check(lines.first == address, kind == "easy", "\(kind): goes straight there only if it can")

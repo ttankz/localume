@@ -7,6 +7,7 @@
 - An LM Studio model that loads on demand with too little context is now reported, instead of failing after it starts.
 - The welcome window no longer cuts off its first hint.
 - Windows: a damaged token history file is kept aside instead of being overwritten.
+- Continue on this Mac now works when your shell has a proxy set.
 
 ## 1.6 (2 January 2027)
 

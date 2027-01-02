@@ -287,6 +287,7 @@ func startScript(claude: String, folder: String, model: Stand, message: String) 
     export ANTHROPIC_BASE_URL=\(quoted(model.url)) ANTHROPIC_AUTH_TOKEN=\(quoted(model.key)) ANTHROPIC_MODEL=\(quoted(model.id))
     export ANTHROPIC_DEFAULT_OPUS_MODEL=\(quoted(model.id)) ANTHROPIC_DEFAULT_SONNET_MODEL=\(quoted(model.id)) ANTHROPIC_DEFAULT_HAIKU_MODEL=\(quoted(model.id)) CLAUDE_CODE_SUBAGENT_MODEL=\(quoted(model.id))
     export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ATTRIBUTION_HEADER=0 CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192 API_TIMEOUT_MS=1800000
+    skip=${NO_PROXY:-$no_proxy}; export NO_PROXY="127.0.0.1,localhost${skip:+,$skip}"; export no_proxy=$NO_PROXY   # the engine is on this Mac
     \(room)clear
     print -r -- \(quoted("Claude Code with \(model.name) on this Mac. Your plan isn't used here. The first answer can take a minute."))
     \(run) \(quoted(claude)) --strict-mcp-config --permission-mode default --model \(quoted(model.id)) "$first"
