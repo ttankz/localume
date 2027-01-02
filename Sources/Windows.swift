@@ -279,7 +279,7 @@ struct Welcome: View {
                 Text("Click it at the top of your screen to see what your AI is doing.").font(.system(size: 13)).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 10) {
-                found("Models on this Mac", s.engine.isEmpty ? (s.locals.isEmpty ? "Start Ollama, LM Studio, llama.cpp or oMLX and it appears" : "\(s.locals.count) used so far") : s.model.isEmpty ? s.engine + " is running" : s.model + " on " + s.engine, !s.engine.isEmpty || !s.locals.isEmpty)
+                found("Models on this Mac", s.engine.isEmpty ? (s.locals.isEmpty ? "Start a local engine, such as Ollama" : "\(s.locals.count) used so far") : s.model.isEmpty ? s.engine + " is running" : s.model + " on " + s.engine, !s.engine.isEmpty || !s.locals.isEmpty)
                 found("Codex", s.tools.contains("Codex") ? "Found, usage is being counted" : "Not used on this Mac", s.tools.contains("Codex"))
                 found("Claude Code", s.tools.contains("Claude Code") ? "Found, usage is being counted" : "Not used on this Mac", s.tools.contains("Claude Code"))
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
