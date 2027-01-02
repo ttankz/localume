@@ -212,6 +212,24 @@ print(server.server_port, flush=True)
 server.serve_forever()
 """
 
+/// LM Studio loads a model that wasn't loaded with its usual context, often far too little, so look again once it has
+private let lmStudioRoom = """
+now=$(curl -s -m 10 "$ANTHROPIC_BASE_URL/api/v1/models" -H "authorization: Bearer $ANTHROPIC_AUTH_TOKEN"); room=0
+for i in {0..99}; do
+  id=$(print -r -- "$now" | plutil -extract "models.$i.loaded_instances.0.id" raw - 2>/dev/null) || continue
+  [[ "$id" == "$ANTHROPIC_MODEL" ]] && room=$(print -r -- "$now" | plutil -extract "models.$i.loaded_instances.0.config.context_length" raw - 2>/dev/null)
+done
+if [[ "$room" == <1-> ]]; then
+  if (( room < \(Int(leastContext)) )); then
+    print -r -- "LM Studio gives this model $((room / 1024))K tokens of context, and Claude Code needs at least 64K."
+    print -r -- "Load it again with a longer context in LM Studio, then try again from Localume."
+    exit 1
+  fi
+  export CLAUDE_CODE_MAX_CONTEXT_TOKENS=$room
+fi
+
+"""
+
 /// Opens Claude Code in the project with the local model. Only this one session: nothing in Claude Code's settings changes.
 /// It asks before it does anything, whatever your usual mode: a smaller model shouldn't judge that by itself. Connected tools stay off, as their descriptions alone could fill it up.
 /// The script and the message delete themselves as soon as they have been read.
@@ -244,7 +262,8 @@ func startScript(claude: String, folder: String, model: Stand, message: String) 
         room += """
         print -r -- \(quoted("Checking \(model.name)…"))
         ask() { curl -s -m 300 -o /dev/null -w '%{http_code}' "$ANTHROPIC_BASE_URL/v1/messages" -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' -H "x-api-key: $ANTHROPIC_AUTH_TOKEN" -H "authorization: Bearer $ANTHROPIC_AUTH_TOKEN" -d '{"model":"'"$ANTHROPIC_MODEL"'","max_tokens":1,"messages":[{"role":"user","content":"hi"}'"$1"']}' }
-        if [[ "$(ask '')" == 200 && "$(ask ',{"role":"system","content":"hi"}')" != 200 ]]; then
+        plain=$(ask '')
+        \(model.engine == "LM Studio" ? lmStudioRoom : "")if [[ $plain == 200 && "$(ask ',{"role":"system","content":"hi"}')" != 200 ]]; then
           port=$(mktemp); python3 -c \(quoted(relay)) "$ANTHROPIC_BASE_URL" >$port 2>/dev/null &
           trap "kill $! 2>/dev/null; rm -f $port" EXIT HUP TERM
           for i in {1..100}; do [[ -s $port ]] && break; sleep 0.1; done

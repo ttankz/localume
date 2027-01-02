@@ -402,6 +402,10 @@ class A(BaseHTTPRequestHandler):
         m = json.loads(s.rfile.read(int(s.headers['content-length'])))['messages']
         bad = sys.argv[1] == 'picky' and any(x['role'] == 'system' for x in m)
         b = json.dumps(m).encode(); s.send_response(500 if bad else 200); s.send_header('content-length', str(len(b))); s.end_headers(); s.wfile.write(b)
+    def do_GET(s):
+        n = 8192 if sys.argv[1] == 'small' else 131072
+        b = json.dumps({"models": [{"key": "e", "loaded_instances": []}, {"key": "m", "loaded_instances": [{"id": "m", "config": {"context_length": n}}]}]}).encode()
+        s.send_response(200); s.send_header('content-length', str(len(b))); s.end_headers(); s.wfile.write(b)
     def log_message(*a): pass
 h = HTTPServer(('127.0.0.1', 0), A); print(h.server_port, flush=True); h.serve_forever()
 """.write(toFile: picky, atomically: true, encoding: .utf8)
@@ -417,6 +421,18 @@ for kind in ["picky", "easy"] {
     check(lines.first == address, kind == "easy", "\(kind): goes straight there only if it can")
     let sent = (try? JSONSerialization.jsonObject(with: Data((lines.last ?? "").utf8))) as? [[String: Any]] ?? []
     check(sent.map { $0["role"] as? String ?? "" }, kind == "easy" ? ["user", "system"] : ["user"], "\(kind): what the server gets")
+}
+
+// LM Studio's real context is only known once the model is loaded
+for (kind, room) in [("small", ""), ("easy", "131072")] {
+    let server = Process(), said = Pipe(); server.executableURL = URL(fileURLWithPath: "/usr/bin/env"); server.arguments = ["python3", picky, kind]; server.standardOutput = said; try! server.run()
+    let address = "http://127.0.0.1:" + String(decoding: said.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    try! "x".write(toFile: note, atomically: true, encoding: .utf8); try! "".write(toFile: out, atomically: true, encoding: .utf8)
+    try! "#!/bin/sh\necho $CLAUDE_CODE_MAX_CONTEXT_TOKENS > '\(out)'".write(toFile: fake, atomically: true, encoding: .utf8)
+    try! startScript(claude: fake, folder: there, model: Stand(engine: "LM Studio", id: "m", name: "M", url: address), message: note).write(toFile: script, atomically: true, encoding: .utf8)
+    let go = Process(); go.executableURL = URL(fileURLWithPath: "/bin/zsh"); go.arguments = [script]; go.environment = ["TERM": "dumb", "PATH": "/usr/bin:/bin"]; go.standardOutput = FileHandle.nullDevice
+    try! go.run(); go.waitUntilExit(); server.terminate()
+    check(((try? String(contentsOfFile: out, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines), room, "LM Studio, \(kind) context")
 }
 check([note, script].contains { FileManager.default.fileExists(atPath: $0) }, false, "both files are gone")
 try? FileManager.default.removeItem(atPath: desk)
